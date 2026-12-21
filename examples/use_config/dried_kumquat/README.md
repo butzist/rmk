@@ -24,9 +24,10 @@ cargo run --release --bin peripheral -- --port /dev/ttyACM1
 
 The FIDO2 credential store uses `0x3e0000..0x3f0000` and RMK storage uses
 `0x3f0000..0x400000`; the left half expects an HMAC key provisioned on the
-ESP32-C6 eFuse. See [firmware-provisioning.md](firmware-provisioning.md) for
-the ordered instructions covering FIDO2 master-key generation/burning, Secure
-Boot firmware signing, and optional flash encryption/JTAG lockout.
+ESP32-C6 eFuse. See [ESP32-C6 security and provisioning](../../../docs/docs/main/docs/configuration/fido2-security.md)
+for generic key-block, Secure Boot, flash-encryption, JTAG-lockout, and trait
+details, and [firmware-provisioning.md](firmware-provisioning.md) for the
+Dried Kumquat build/split/sign/flash pipeline.
 
 ## Pinout
 
