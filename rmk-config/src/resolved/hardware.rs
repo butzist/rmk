@@ -12,7 +12,7 @@ pub use crate::{
     EncoderConfig, EncoderResolution, ExternalFlashDriver, ExternalFlashTomlConfig, I2cConfig, InputDeviceConfig,
     Iqs5xxConfig, Iqs5xxI2cConfig, JoystickConfig, KeyInfo, LightConfig, MatrixConfig, MatrixType, OutputConfig,
     PinConfig, Pmw33xxConfig, Pmw33xxType, Pmw3610Config, PointingDeviceConfig, SerialConfig, SpiConfig,
-    SplitBoardConfig, SplitConfig,
+    SplitBoardConfig, SplitConfig, parse_display_resolution,
 };
 
 /// Resolved storage hardware config
@@ -119,7 +119,7 @@ impl crate::KeyboardTomlConfig {
         let chip = self.get_chip_model()?;
         let chip_config = self.get_chip_config();
         let communication = self.get_communication_config()?;
-        let board = self.get_board_config()?;
+        let mut board = self.get_board_config()?;
         board.validate_pointing_ids()?;
         let storage = self.storage.filter(|s| s.enabled).map(|storage_toml| Storage {
             start_addr: storage_toml.start_addr.unwrap_or(0),
@@ -137,7 +137,17 @@ impl crate::KeyboardTomlConfig {
         });
         let dfu = self.split_side_dfu(None)?;
         let light = self.light.clone().unwrap_or_default();
-        let display = self.display.clone();
+        let display = match &board {
+            BoardConfig::UniBody(_) => self.display.as_ref(),
+            BoardConfig::Split(split) => split.central.display.as_ref(),
+        };
+        let display = self.resolve_display(display, &chip)?;
+        if let BoardConfig::Split(split) = &mut board {
+            split.central.display = display.clone();
+            for peripheral in &mut split.peripheral {
+                peripheral.display = self.resolve_display(peripheral.display.as_ref(), &chip)?;
+            }
+        }
         let output = self.get_output_config()?;
         let battery = BatteryConfig::resolve(self.resolve_battery_config(None)?, &chip)?;
         let peripheral_batteries = match &board {
@@ -160,6 +170,71 @@ impl crate::KeyboardTomlConfig {
             battery,
             peripheral_batteries,
         })
+    }
+
+    /// Validate and normalize the display config at the configuration boundary.
+    fn resolve_display(
+        &self,
+        display: Option<&DisplayConfig>,
+        chip: &ChipModel,
+    ) -> Result<Option<DisplayConfig>, String> {
+        let Some(display) = display else {
+            return Ok(None);
+        };
+        if !matches!(display.rotation, 0 | 90 | 180 | 270) {
+            return Err(format!(
+                "[display] rotation must be 0, 90, 180, or 270, got {}",
+                display.rotation
+            ));
+        }
+
+        let mut display = display.clone();
+        match (&display.driver, &display.protocol) {
+            (DisplayDriver::Jd79660, CommunicationProtocol::Spi(spi)) => {
+                if chip.series != ChipSeries::Esp32 || !chip.chip.eq_ignore_ascii_case("esp32c6") {
+                    return Err("[display] driver = \"jd79660\" requires chip = \"esp32c6\"".into());
+                }
+                for (field, pin) in [
+                    ("cs", spi.cs.as_deref()),
+                    ("dc", spi.dc.as_deref()),
+                    ("rst", spi.rst.as_deref()),
+                    ("busy", spi.busy.as_deref()),
+                ] {
+                    if pin.is_none_or(|pin| pin.is_empty()) {
+                        return Err(format!(
+                            "[display.protocol.spi] {field} is required for driver = \"jd79660\""
+                        ));
+                    }
+                }
+                if spi.frequency.is_some_and(|frequency| frequency == 0) {
+                    return Err("[display.protocol.spi] frequency must be greater than zero".into());
+                }
+                if spi.mode.is_some_and(|mode| mode > 3) {
+                    return Err("[display.protocol.spi] mode must be 0, 1, 2, or 3".into());
+                }
+
+                if display.resolution.is_none() {
+                    display.resolution = Some("200x200".into());
+                }
+                let resolution = display.parse_resolution()?;
+                let size_resolution = parse_display_resolution(&display.size).ok();
+                if display.size != "1.54" && size_resolution != Some(resolution) {
+                    return Err(format!(
+                        "[display] size '{}' does not match resolution '{}x{}'; use '1.54' or '{}x{}'",
+                        display.size, resolution.0, resolution.1, resolution.0, resolution.1
+                    ));
+                }
+                display.renderer.get_or_insert_with(|| "Weact154Renderer".into());
+            }
+            (DisplayDriver::Jd79660, CommunicationProtocol::I2c(_)) => {
+                return Err("[display] driver = \"jd79660\" requires [display.protocol.spi]".into());
+            }
+            (_, CommunicationProtocol::Spi(_)) => {
+                return Err("[display.protocol.spi] is supported only by driver = \"jd79660\"".into());
+            }
+            (_, CommunicationProtocol::I2c(_)) => {}
+        }
+        Ok(Some(display))
     }
 
     /// Resolve a raw TOML DFU section into the resolved [`DfuConfig`].

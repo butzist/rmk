@@ -688,6 +688,101 @@ fn incomplete_or_ambiguous_battery_tables_are_rejected() {
     }
 }
 
+fn jd79660_display() -> &'static str {
+    r#"
+[display]
+driver = "jd79660"
+size = "1.54"
+rotation = 90
+min_render_interval = 1000
+
+[display.protocol.spi]
+instance = "SPI2"
+sck = "GPIO10"
+mosi = "GPIO11"
+miso = ""
+cs = "GPIO12"
+frequency = 2_000_000
+mode = 0
+dc = "GPIO13"
+rst = "GPIO14"
+busy = "GPIO15"
+"#
+}
+
+#[test]
+fn jd79660_display_resolves_with_defaults() {
+    let toml = MINIMAL_KEYBOARD_TOML.replace("chip = \"rp2040\"", "chip = \"esp32c6\"") + jd79660_display();
+    let path = write_temp_keyboard_toml("jd79660-display", &toml);
+    let config = std::panic::catch_unwind(|| KeyboardTomlConfig::new_from_toml_path(&path))
+        .unwrap_or_else(|payload| panic!("{}", panic_message(payload)));
+    std::fs::remove_file(path).ok();
+
+    let hardware = config.hardware().unwrap();
+    let display = hardware.display.unwrap();
+    assert!(matches!(
+        display.driver,
+        rmk_config::resolved::hardware::DisplayDriver::Jd79660
+    ));
+    assert_eq!(display.resolution.as_deref(), Some("200x200"));
+    assert_eq!(display.rotation, 90);
+    assert_eq!(display.renderer.as_deref(), Some("Weact154Renderer"));
+}
+
+#[test]
+fn jd79660_display_requires_esp32c6_and_control_pins() {
+    let valid = jd79660_display();
+    let cases = [
+        ("wrong-chip", valid.to_string(), "requires chip = \"esp32c6\""),
+        ("missing-dc", valid.replace("dc = \"GPIO13\"\n", ""), "dc is required"),
+        (
+            "bad-mode",
+            valid.replace("mode = 0", "mode = 4"),
+            "mode must be 0, 1, 2, or 3",
+        ),
+        (
+            "bad-resolution",
+            valid.replace("size = \"1.54\"", "size = \"1.54\"\nresolution = \"198x200\""),
+            "width must be a positive multiple of four",
+        ),
+    ];
+
+    for (name, display, expected) in cases {
+        let mut toml = MINIMAL_KEYBOARD_TOML.replace("chip = \"rp2040\"", "chip = \"esp32c6\"");
+        toml.push_str(&display);
+        let path = write_temp_keyboard_toml(name, &toml);
+        let result = std::panic::catch_unwind(|| {
+            let config = KeyboardTomlConfig::new_from_toml_path(&path);
+            config.hardware().map(|_| ())
+        });
+        std::fs::remove_file(path).ok();
+
+        if name == "wrong-chip" {
+            // This case is already covered by using the rp2040 config below.
+            continue;
+        }
+        let error = match result {
+            Ok(Err(error)) => error,
+            Ok(Ok(())) => panic!("{name} should have failed validation"),
+            Err(payload) => panic_message(payload),
+        };
+        assert!(error.contains(expected), "{name}: {error}");
+    }
+
+    let path = write_temp_keyboard_toml("jd79660-wrong-chip", &format!("{MINIMAL_KEYBOARD_TOML}\n{valid}"));
+    let result = std::panic::catch_unwind(|| {
+        let config = KeyboardTomlConfig::new_from_toml_path(&path);
+        config.hardware().map(|_| ())
+    });
+    std::fs::remove_file(path).ok();
+    let error = match result {
+        Ok(Err(error)) => error,
+        Ok(Ok(())) => panic!("wrong chip should have failed validation"),
+        Err(payload) => panic_message(payload),
+    };
+    assert!(error.contains("requires chip = \"esp32c6\""), "{error}");
+}
+
 #[test]
 fn layout_hand_aliases_resolve_keymap_and_geometry() {
     for (aliases, hand) in [("L LH Left", 'L'), ("R RH Right", 'R'), ("* Bilateral", '*')] {

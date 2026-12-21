@@ -71,6 +71,23 @@ pub(crate) fn parse_keyboard_mod(item_mod: syn::ItemMod) -> TokenStream2 {
     )
     .unwrap_or_else(|err| panic!("{err}"));
 
+    let configured_display = match &hardware.board {
+        BoardConfig::UniBody(_) => hardware.display.as_ref(),
+        BoardConfig::Split(split) => split.central.display.as_ref(),
+    };
+    if configured_display.is_some() && !is_feature_enabled(&rmk_features, "display") {
+        panic!("[display] in keyboard.toml requires the \"display\" Cargo feature for rmk");
+    }
+    if configured_display.is_some_and(|display| {
+        matches!(
+            display.driver,
+            rmk_config::resolved::hardware::DisplayDriver::Jd79660
+        )
+    }) && !is_feature_enabled(&rmk_features, "eink_weact_154")
+    {
+        panic!("driver = \"jd79660\" requires the \"eink_weact_154\" Cargo feature for rmk");
+    }
+
     // Reject oversized strings before firmware initialization.
     let name_len = identity.product_name.len();
     let profiles = rmk_types::constants::NUM_BLE_PROFILES;

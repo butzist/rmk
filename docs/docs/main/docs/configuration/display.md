@@ -8,14 +8,15 @@ Configures the display for non-split keyboards. For split keyboards, use `[split
 
 ### Display Fields
 
-| Field                 | Required | Default          | Description                                                                                                                                              |
-| --------------------- | -------- | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `driver`              | Yes      | —                | Display driver: `ssd1306`, `sh1106`, `sh1107`, `sh1108`, or `ssd1309`                                                                                    |
-| `size`                | Yes      | —                | Display resolution. Each driver accepts a fixed set of sizes, listed below                                                                               |
-| `rotation`            | No       | `0`              | Display rotation in degrees: `0`, `90`, `180`, or `270`                                                                                                  |
-| `renderer`            | No       | `"LogoRenderer"` | Renderer to use. Built-in: `"OledRenderer"`, `"LogoRenderer"`. Custom: full Rust path (e.g. `"my_crate::MyRenderer"`); the type must implement `Default` |
-| `render_interval`     | No       | —                | Poll interval in ms for periodic redraws (animations). Omit for event-driven only                                                                        |
-| `min_render_interval` | No       | `33`             | Minimum time in ms between event-driven renders. Coalesces rapid events to avoid flickering                                                              |
+| Field                 | Required | Default                                      | Description                                                                                                                                              |
+| --------------------- | -------- | -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `driver`              | Yes      | —                                            | Display driver: `ssd1306`, `sh1106`, `sh1107`, `sh1108`, `ssd1309`, or `jd79660`                                                                         |
+| `size`                | Yes      | —                                            | Display size. OLED drivers accept the `WIDTHxHEIGHT` values below; `jd79660` accepts `1.54` or its pixel resolution                                     |
+| `resolution`          | No       | —                                            | Pixel resolution as `WIDTHxHEIGHT`. Defaults to `200x200` for `jd79660`; unused by OLED drivers                                                         |
+| `rotation`            | No       | `0`                                          | Display rotation in degrees: `0`, `90`, `180`, or `270`                                                                                                  |
+| `renderer`            | No       | OLED: `"LogoRenderer"`; JD79660: `"Weact154Renderer"` | Renderer to use. Built-in: `"OledRenderer"`, `"LogoRenderer"`, `"Weact154Renderer"`. Custom: full Rust path; the type must implement `Default`   |
+| `render_interval`     | No       | —                                            | Poll interval in ms for periodic redraws (animations). Omit for event-driven only                                                                        |
+| `min_render_interval` | No       | `33`                                         | Minimum time in ms between event-driven renders. Coalesces rapid events to avoid flickering                                                              |
 
 Supported `size` values per driver:
 
@@ -24,6 +25,7 @@ Supported `size` values per driver:
 - `sh1107`: `64x128`, `128x128`
 - `sh1108`: `64x160`, `96x160`, `128x160`, `160x160`
 - `ssd1309`: `128x64`
+- `jd79660`: `1.54` or `WIDTHxHEIGHT`; the default panel is `200x200`
 
 ### `[display.protocol.i2c]`
 
@@ -34,7 +36,24 @@ Supported `size` values per driver:
 | `scl`      | Yes      | —       | SCL pin                                                        |
 | `address`  | No       | `0x3C`  | 7-bit I2C address                                              |
 
-### Example
+### `[display.protocol.spi]`
+
+| Field      | Required | Default     | Description                                                       |
+| ---------- | -------- | ----------- | ----------------------------------------------------------------- |
+| `instance` | Yes      | —           | SPI peripheral instance (e.g. `"SPI2"`)                          |
+| `sck`      | Yes      | —           | SCK pin                                                           |
+| `mosi`     | Yes      | —           | MOSI pin                                                          |
+| `miso`     | Yes      | —           | MISO pin; use `""` when the display does not use it               |
+| `cs`       | Yes      | —           | Chip-select pin; required by `jd79660`                            |
+| `frequency`| No       | `2000000`   | Bus frequency in Hz                                               |
+| `mode`     | No       | `0`         | SPI mode number: `0`, `1`, `2`, or `3`                            |
+| `dc`       | Yes      | —           | Data/command pin; required by `jd79660`                           |
+| `rst`      | Yes      | —           | Reset pin; required by `jd79660`                                  |
+| `busy`     | Yes      | —           | Busy pin; required by `jd79660`                                   |
+
+SPI displays currently support only `jd79660` on ESP32-C6. Enable the `display` and `eink_weact_154` Cargo features for `rmk`.
+
+### Examples
 
 ```toml
 [display]
@@ -72,6 +91,29 @@ rx_dma_irq = "DMA1_STREAM0"
 The I2C interrupts default to the instance name with the `_EV` and `_ER` suffixes. Set `event_irq` and `error_irq` in the same table if your chip uses other names. For a shared vector, use the same interrupt name for both handlers.
 
 If you use `#[Override(bind_interrupt)]`, include the I2C event and error handlers and both DMA channel handlers in your override.
+
+### JD79660 e-paper
+
+```toml
+[display]
+driver = "jd79660"
+size = "1.54"
+resolution = "200x200"
+rotation = 90
+min_render_interval = 1000
+
+[display.protocol.spi]
+instance = "SPI2"
+sck = "GPIO10"
+mosi = "GPIO11"
+miso = ""
+cs = "GPIO12"
+frequency = 2_000_000
+mode = 0
+dc = "GPIO13"
+rst = "GPIO14"
+busy = "GPIO15"
+```
 
 ## Split Keyboard Display
 

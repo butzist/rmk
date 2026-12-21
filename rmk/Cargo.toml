@@ -126,6 +126,8 @@ rm67162 = ["lcd_async"]
 st7735 = ["lcd_async"]
 st7789 = ["lcd_async"]
 st7796 = ["lcd_async"]
+## Enable the SPI WeAct 1.54" black/white/yellow/red e-paper driver and status renderer.
+eink_weact_154 = ["display", "dep:epdsi"]
 
 ## Enable async matrix scanning
 async_matrix = []
@@ -336,6 +338,7 @@ paste = "1"
 display-interface = { version = "0.5", optional = true }
 display-interface-i2c = { version = "0.5", optional = true }
 embedded-graphics = { version = "0.8", optional = true }
+epdsi = { version = "0.10", optional = true, default-features = false }
 lcd-async = { version = "0.1", optional = true, default-features = false }
 oled_async = { version = "0.2.1", optional = true, features = ["i2c"] }
 ssd1306 = { version = "0.10", optional = true, features = ["async"] }
