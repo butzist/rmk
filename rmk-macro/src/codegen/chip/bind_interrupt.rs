@@ -558,7 +558,8 @@ mod tests {
         #[cfg(not(feature = "_dfu"))]
         {
             assert!(hardware.storage.is_some());
-            let flash = crate::codegen::chip::flash::expand_flash_init(&hardware, None).to_string();
+            let flash =
+                crate::codegen::chip::flash::expand_flash_init(&hardware, None, false).to_string();
             assert!(flash.contains("Nvmc :: new"));
             assert!(flash.contains("async_flash_wrapper"));
             assert!(!flash.contains("mpsl"));
@@ -586,7 +587,7 @@ mod tests {
         assert!(interrupts.contains("vbus_detect"));
         #[cfg(not(feature = "_dfu"))]
         assert!(
-            crate::codegen::chip::flash::expand_flash_init(&hardware, None)
+            crate::codegen::chip::flash::expand_flash_init(&hardware, None, false)
                 .to_string()
                 .contains("nrf_mpsl :: Flash :: take")
         );

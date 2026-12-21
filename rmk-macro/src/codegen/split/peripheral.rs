@@ -346,13 +346,13 @@ fn expand_split_peripheral(
     }
     if split_config.connection == SplitConnection::Ble {
         // Add storage when using BLE split
-        let flash_init = expand_flash_init(hardware, dfu);
+        let flash_init = expand_flash_init(hardware, dfu, false);
         chip_init.extend(quote! {
             #flash_init
             let mut storage = ::rmk::storage::new_storage_without_keymap(storage_partition, storage_config).await;
         });
     } else if dfu_enabled {
-        let flash_init = expand_flash_init(hardware, dfu);
+        let flash_init = expand_flash_init(hardware, dfu, false);
         chip_init.extend(quote! { #flash_init });
     }
 

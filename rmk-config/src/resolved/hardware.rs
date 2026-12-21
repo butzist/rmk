@@ -7,6 +7,8 @@ pub use crate::board::{BoardConfig, UniBodyConfig};
 pub use crate::chip::{ChipModel, ChipSeries};
 pub use crate::communication::{CommunicationConfig, UsbInfo};
 use crate::validate_unlock_keys;
+
+use super::fido2::Fido2Config;
 pub use crate::{
     BleConfig, ChipConfig, CommunicationProtocol, DependencyConfig, DfuTomlConfig, DisplayConfig, DisplayDriver,
     EncoderConfig, EncoderResolution, ExternalFlashDriver, ExternalFlashTomlConfig, I2cConfig, InputDeviceConfig,
@@ -50,6 +52,7 @@ pub struct Hardware {
     pub dfu: Option<DfuConfig>,
     pub light: LightConfig,
     pub display: Option<DisplayConfig>,
+    pub fido2: Option<Fido2Config>,
     pub output: Vec<OutputConfig>,
     pub dependency: DependencyConfig,
     pub battery: BatteryConfig,
@@ -138,6 +141,7 @@ impl crate::KeyboardTomlConfig {
         let dfu = self.split_side_dfu(None)?;
         let light = self.light.clone().unwrap_or_default();
         let display = self.display.clone();
+        let fido2 = self.resolve_fido2(&board, &chip, &communication, storage.as_ref())?;
         let output = self.get_output_config()?;
         let battery = BatteryConfig::resolve(self.resolve_battery_config(None)?, &chip)?;
         let peripheral_batteries = match &board {
@@ -155,6 +159,7 @@ impl crate::KeyboardTomlConfig {
             dfu,
             light,
             display,
+            fido2,
             output,
             dependency: self.dependency,
             battery,

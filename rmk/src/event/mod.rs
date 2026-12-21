@@ -52,6 +52,8 @@ mod connection;
 mod dfu;
 #[cfg(feature = "dongle")]
 mod dongle;
+#[cfg(feature = "fido2")]
+mod fido;
 mod input;
 #[cfg(feature = "split")]
 mod split;
@@ -68,6 +70,8 @@ pub(crate) use dfu::{DfuCmd, DfuTarget, MAX_DFU_ALTS};
 pub(crate) use dongle::{DONGLE_EVENT_MAX, DongleEvent};
 #[cfg(feature = "dongle")]
 pub use dongle::{DongleState, DongleStateEvent};
+#[cfg(feature = "fido2")]
+pub use fido::{FidoStatus, FidoStatusEvent};
 pub use input::{
     Axis, AxisEvent, AxisValType, CaretConfig, CursorConfig, Direction, KeyboardEvent, KeyboardEventSource,
     ModifierEvent, PointingEvent, PointingMode, PointingProcessorEvent, PointingSetCpiEvent, RotaryEncoderPos,

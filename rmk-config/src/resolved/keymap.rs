@@ -16,7 +16,18 @@ pub struct Keymap {
 impl crate::KeyboardTomlConfig {
     /// Resolve the keymap configuration from TOML config.
     pub fn keymap(&self) -> Result<Keymap, String> {
-        let (keymap_config, key_info) = self.get_keymap_config()?;
+        let (mut keymap_config, key_info) = self.get_keymap_config()?;
+        if let Some(presence_keys) = self.fido2_presence_keys() {
+            for layer in &mut keymap_config.keymap {
+                for [row, col] in presence_keys {
+                    if let Some(row) = layer.get_mut(row as usize)
+                        && let Some(action) = row.get_mut(col as usize)
+                    {
+                        *action = "User(31)".into();
+                    }
+                }
+            }
+        }
         // Encoders may be spread across split halves; only the board-wide total is used here.
         let num_encoder = self.total_encoders();
 

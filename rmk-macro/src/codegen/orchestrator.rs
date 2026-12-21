@@ -17,6 +17,7 @@ use super::chip::gpio::expand_output_config;
 use super::display::expand_display_config;
 use super::entry::expand_rmk_entry;
 use super::feature::{get_rmk_features, is_feature_enabled};
+use super::fido2::expand_fido2_init;
 use super::import::expand_custom_imports;
 use super::input_device::expand_input_device_config;
 use super::keyboard_config::{
@@ -68,6 +69,7 @@ pub(crate) fn parse_keyboard_mod(item_mod: syn::ItemMod) -> TokenStream2 {
             .dfu
             .as_ref()
             .is_some_and(|dfu| !dfu.unlock_keys.is_empty()),
+        hardware.fido2.is_some(),
     )
     .unwrap_or_else(|err| panic!("{err}"));
 
@@ -147,6 +149,7 @@ fn validate_feature_config_parity(
     vial_in_config: bool,
     rynk_in_config: bool,
     dfu_unlock_keys_in_config: bool,
+    fido2_in_config: bool,
 ) -> Result<(), String> {
     // A feature enabled in keyboard.toml must have its rmk Cargo feature enabled, and vice versa.
     // (Cargo feature, keyboard.toml field, enabled in keyboard.toml?)
@@ -180,6 +183,15 @@ fn validate_feature_config_parity(
             "`[dfu].unlock_keys` requires enabling rmk's \"dfu_lock\" Cargo feature.".to_string()
         } else {
             "The \"dfu_lock\" Cargo feature requires a non-empty `[dfu].unlock_keys` list."
+                .to_string()
+        });
+    }
+
+    if fido2_in_config != is_feature_enabled(rmk_features, "fido2") {
+        return Err(if fido2_in_config {
+            "`[fido2] enabled = true` requires enabling rmk's \"fido2\" Cargo feature.".to_string()
+        } else {
+            "The \"fido2\" Cargo feature requires `[fido2]` with `enabled = true` in keyboard.toml."
                 .to_string()
         });
     }
@@ -272,7 +284,7 @@ fn expand_main(
     let chip_init = expand_chip_init(hardware, None, &item_mod);
     let device_config = expand_device_config(identity, hardware);
     let usb_init = expand_usb_init(hardware, &item_mod);
-    let flash_init = expand_flash_init(hardware, hardware.dfu.as_ref());
+    let flash_init = expand_flash_init(hardware, hardware.dfu.as_ref(), hardware.fido2.is_some());
     let behavior_config = expand_behavior_config(behavior);
     let matrix_config = expand_matrix_config(hardware, rmk_features);
     let output_config = expand_output_config(hardware);
@@ -308,6 +320,13 @@ fn expand_main(
     };
 
     registered_processors.extend(display_task);
+
+    let fido2_init = if let Some(fido2) = &hardware.fido2 {
+        registered_processors.push(quote! { fido.run() });
+        expand_fido2_init(fido2)
+    } else {
+        quote! {}
+    };
 
     let (layout_blob_static, rynk_config_fields) = if host.rynk_enabled {
         let blob_lit = proc_macro2::Literal::byte_string(&layout.blob);
@@ -412,6 +431,9 @@ fn expand_main(
 
             // Initialize the host (Vial / Rynk) service, as `host_service`
             #host_service_init
+
+            // Initialize FIDO2 service (if configured)
+            #fido2_init
 
             // Initialize input device config as `input_device_config` and processor as `processor`
             #input_device_config
@@ -634,7 +656,24 @@ pub(crate) fn get_debouncer_type(matrix_config: &MatrixConfig) -> TokenStream2 {
 
 #[cfg(test)]
 mod tests {
-    use super::validate_feature_config_parity;
+    use super::validate_feature_config_parity as validate_all;
+
+    fn validate_feature_config_parity(
+        rmk_features: &Option<Vec<String>>,
+        storage_in_config: bool,
+        vial_in_config: bool,
+        rynk_in_config: bool,
+        dfu_unlock_keys_in_config: bool,
+    ) -> Result<(), String> {
+        validate_all(
+            rmk_features,
+            storage_in_config,
+            vial_in_config,
+            rynk_in_config,
+            dfu_unlock_keys_in_config,
+            false,
+        )
+    }
 
     /// Build the enabled-Cargo-features list that `validate_feature_config_parity` reads.
     fn features(enabled: &[&str]) -> Option<Vec<String>> {
@@ -764,6 +803,26 @@ mod tests {
         assert_eq!(
             err,
             "The \"dfu_lock\" Cargo feature requires a non-empty `[dfu].unlock_keys` list."
+        );
+    }
+
+    #[test]
+    fn rejects_fido2_config_without_feature() {
+        let err = validate_all(&features(&[]), false, false, false, false, true).unwrap_err();
+        assert_eq!(
+            err,
+            "`[fido2] enabled = true` requires enabling rmk's \"fido2\" Cargo feature."
+        );
+        assert!(validate_all(&features(&["fido2"]), false, false, false, false, true).is_ok());
+    }
+
+    #[test]
+    fn rejects_fido2_feature_without_config() {
+        let err =
+            validate_all(&features(&["fido2"]), false, false, false, false, false).unwrap_err();
+        assert_eq!(
+            err,
+            "The \"fido2\" Cargo feature requires `[fido2]` with `enabled = true` in keyboard.toml."
         );
     }
 }

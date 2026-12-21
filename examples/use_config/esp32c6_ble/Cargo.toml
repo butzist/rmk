@@ -16,6 +16,7 @@ bench = false
 [dependencies]
 rmk = { path = "../../../rmk", default-features = false, features = [
     "esp32c6_ble",
+    "fido2",
     "log",
     "storage",
     "vial",

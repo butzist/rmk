@@ -27,6 +27,7 @@
 
 pub mod behavior;
 pub mod build_constants;
+pub mod fido2;
 pub mod hardware;
 pub mod host;
 pub mod identity;
@@ -35,6 +36,7 @@ pub mod layout;
 
 pub use behavior::Behavior;
 pub use build_constants::BuildConstants;
+pub use fido2::{Fido2Config, Fido2FlashConfig};
 pub use hardware::Hardware;
 pub use host::Host;
 pub use identity::Identity;

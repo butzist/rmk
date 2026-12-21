@@ -47,6 +47,122 @@ fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
         .to_string()
 }
 
+const ESP32C6_FIDO2_TOML: &str = r#"
+[keyboard]
+name = "FIDO2 Test"
+vendor_id = 0x4c4b
+product_id = 0x4643
+chip = "esp32c6"
+usb_enable = false
+
+[matrix]
+row_pins = ["GPIO6", "GPIO7"]
+col_pins = ["GPIO3", "GPIO4"]
+
+[layout]
+rows = 2
+cols = 2
+map = """
+(0,0) (0,1)
+(1,0) (1,1)
+"""
+
+[keymap]
+[[keymap.layer]]
+keys = """
+A B
+C D
+"""
+[[keymap.layer]]
+keys = """
+E F
+G H
+"""
+
+[ble]
+enabled = true
+
+[storage]
+enabled = true
+start_addr = 0x3f0000
+num_sectors = 16
+
+[fido2]
+enabled = true
+hmac_key_id = 2
+presence_keys = [[0, 0], [0, 1]]
+allow_silent_auth = true
+
+[fido2.flash]
+start_addr = 0x3e0000
+num_sectors = 16
+"#;
+
+const ESP32C6_SPLIT_FIDO2_TOML: &str = r#"
+[keyboard]
+name = "FIDO2 Split Test"
+vendor_id = 0x4c4b
+product_id = 0x4643
+chip = "esp32c6"
+usb_enable = false
+
+[layout]
+rows = 2
+cols = 2
+map = """
+(0,0) (0,1)
+(1,0) (1,1)
+"""
+
+[keymap]
+[[keymap.layer]]
+keys = """
+A B
+C D
+"""
+
+[ble]
+enabled = true
+
+[storage]
+enabled = true
+start_addr = 0x3f0000
+num_sectors = 16
+
+[split]
+connection = "ble"
+
+[split.central]
+rows = 1
+cols = 2
+row_offset = 0
+col_offset = 0
+ble_addr = [0x18, 0xe2, 0x21, 0x80, 0xc0, 0xc7]
+
+[split.central.matrix]
+row_pins = ["GPIO6"]
+col_pins = ["GPIO3", "GPIO4"]
+
+[[split.peripheral]]
+rows = 1
+cols = 2
+row_offset = 1
+col_offset = 0
+ble_addr = [0x7e, 0xfe, 0x73, 0x9e, 0x66, 0xe3]
+
+[split.peripheral.matrix]
+row_pins = ["GPIO6"]
+col_pins = ["GPIO3", "GPIO4"]
+"#;
+
+fn hardware_result(toml: &str) -> Result<Option<rmk_config::resolved::Fido2Config>, String> {
+    let path = write_temp_keyboard_toml("fido2-validation", toml);
+    let config = KeyboardTomlConfig::new_from_toml_path(&path);
+    let result = config.hardware();
+    std::fs::remove_file(path).ok();
+    result.map(|hardware| hardware.fido2)
+}
+
 #[test]
 fn all_use_config_examples_resolve() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/use_config");
@@ -703,4 +819,140 @@ fn layout_hand_aliases_resolve_keymap_and_geometry() {
             }
         }
     }
+}
+
+#[test]
+fn fido2_config_resolves_and_reserves_presence_keys() {
+    let path = write_temp_keyboard_toml("fido2-valid", ESP32C6_FIDO2_TOML);
+    let config = KeyboardTomlConfig::new_from_toml_path(&path);
+    let fido = config.hardware().unwrap().fido2.unwrap();
+    assert_eq!(fido.hmac_key_id, 2);
+    assert_eq!(fido.presence_keys, [[0, 0], [0, 1]]);
+    assert!(fido.allow_silent_auth);
+    assert_eq!(fido.flash.range(), 0x3e_0000..0x3f_0000);
+
+    let keymap = config.keymap().unwrap();
+    for (layer_index, layer) in keymap.keymap.iter().enumerate() {
+        assert_eq!(layer[0][0], "User(31)");
+        assert_eq!(layer[0][1], "User(31)");
+        assert_eq!(layer[1][0], if layer_index == 0 { "C" } else { "G" });
+    }
+    std::fs::remove_file(path).ok();
+}
+
+#[test]
+fn fido2_defaults_to_key0_and_interactive_presence() {
+    let toml = ESP32C6_FIDO2_TOML
+        .replace("hmac_key_id = 2\n", "")
+        .replace("allow_silent_auth = true\n", "");
+    let fido = hardware_result(&toml).unwrap().unwrap();
+    assert_eq!(fido.hmac_key_id, 0);
+    assert!(!fido.allow_silent_auth);
+}
+
+#[test]
+fn fido2_config_validation_rejects_unsafe_settings() {
+    let cases: Vec<(&str, String, &str)> = vec![
+        (
+            "wrong-chip",
+            ESP32C6_FIDO2_TOML.replace("chip = \"esp32c6\"", "chip = \"rp2040\""),
+            "requires chip = \"esp32c6\"",
+        ),
+        (
+            "rynk",
+            format!("{ESP32C6_FIDO2_TOML}\n[host]\nrynk_enabled = true\n"),
+            "not compatible with host.rynk_enabled",
+        ),
+        (
+            "storage-disabled",
+            ESP32C6_FIDO2_TOML.replace("[storage]\nenabled = true", "[storage]\nenabled = false"),
+            "requires [storage] to be enabled",
+        ),
+        (
+            "bad-hmac-key",
+            ESP32C6_FIDO2_TOML.replace("hmac_key_id = 2", "hmac_key_id = 6"),
+            "hmac_key_id must be between 0 and 5",
+        ),
+        (
+            "missing-presence-keys",
+            ESP32C6_FIDO2_TOML.replace("presence_keys = [[0, 0], [0, 1]]\n", ""),
+            "exactly two distinct",
+        ),
+        (
+            "duplicate-presence-keys",
+            ESP32C6_FIDO2_TOML.replace("[[0, 0], [0, 1]]", "[[0, 0], [0, 0]]"),
+            "exactly two distinct",
+        ),
+        (
+            "presence-key-out-of-range",
+            ESP32C6_FIDO2_TOML.replace("[[0, 0], [0, 1]]", "[[0, 0], [2, 0]]"),
+            "outside the 2x2 matrix",
+        ),
+        (
+            "missing-flash",
+            ESP32C6_FIDO2_TOML.replace("[fido2.flash]\nstart_addr = 0x3e0000\nnum_sectors = 16\n", ""),
+            ".flash is required",
+        ),
+        (
+            "unaligned-flash",
+            ESP32C6_FIDO2_TOML.replace("start_addr = 0x3e0000", "start_addr = 0x3e0001"),
+            "aligned to a 4096-byte sector",
+        ),
+        (
+            "empty-flash",
+            ESP32C6_FIDO2_TOML.replace(
+                "[fido2.flash]\nstart_addr = 0x3e0000\nnum_sectors = 16",
+                "[fido2.flash]\nstart_addr = 0x3e0000\nnum_sectors = 0",
+            ),
+            "num_sectors must be greater than zero",
+        ),
+        (
+            "overlapping-flash",
+            ESP32C6_FIDO2_TOML.replace("start_addr = 0x3e0000", "start_addr = 0x3f0000"),
+            "overlaps [storage]",
+        ),
+    ];
+
+    for (name, toml, expected) in cases {
+        let error = match hardware_result(&toml) {
+            Ok(_) => panic!("{name} should have failed validation"),
+            Err(error) => error,
+        };
+        assert!(error.contains(expected), "{name}: {error}");
+    }
+}
+
+#[test]
+fn fido2_split_central_config_resolves_and_rejects_other_sides() {
+    let toml = format!(
+        r#"{ESP32C6_SPLIT_FIDO2_TOML}
+[split.central.fido2]
+enabled = true
+presence_keys = [[0, 0], [0, 1]]
+
+[split.central.fido2.flash]
+start_addr = 0x3e0000
+num_sectors = 16
+"#
+    );
+    let path = write_temp_keyboard_toml("fido2-split-central", &toml);
+    let config = KeyboardTomlConfig::new_from_toml_path(&path);
+    let fido = config.hardware().unwrap().fido2.unwrap();
+    assert_eq!(fido.hmac_key_id, 0);
+    assert_eq!(fido.presence_keys, [[0, 0], [0, 1]]);
+    let keymap = config.keymap().unwrap();
+    assert_eq!(keymap.keymap[0][0][0], "User(31)");
+    assert_eq!(keymap.keymap[0][0][1], "User(31)");
+    std::fs::remove_file(path).ok();
+
+    let peripheral = format!("{ESP32C6_SPLIT_FIDO2_TOML}\n[split.peripheral.fido2]\nenabled = true\n");
+    let error = hardware_result(&peripheral).unwrap_err();
+    assert!(
+        error.contains("supported only on unibody keyboards or the split central"),
+        "{error}"
+    );
+
+    let top_level = format!("{ESP32C6_SPLIT_FIDO2_TOML}\n[fido2]\nenabled = true\n");
+    let error = hardware_result(&top_level).unwrap_err();
+    assert!(error.contains("use [split.central.fido2]"), "{error}");
 }

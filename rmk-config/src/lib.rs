@@ -117,6 +117,8 @@ pub struct KeyboardTomlConfig {
     input_device: Option<InputDeviceConfig>,
     /// Display config
     display: Option<DisplayConfig>,
+    /// FIDO2/WebAuthn authenticator config (unibody keyboards).
+    fido2: Option<Fido2TomlConfig>,
     /// Output Pin config
     output: Option<Vec<OutputConfig>>,
     /// Set host configurations
@@ -1272,6 +1274,8 @@ pub struct SplitBoardConfig {
     pub input_device: Option<InputDeviceConfig>,
     /// Display config for the split board
     pub display: Option<DisplayConfig>,
+    /// FIDO2/WebAuthn authenticator config for a split board.
+    pub fido2: Option<Fido2TomlConfig>,
     /// Battery inputs local to this split board.
     pub battery: Option<BatteryTomlConfig>,
     /// Output Pin config for the split
@@ -1695,6 +1699,36 @@ pub struct DisplayConfig {
     /// Minimum time in milliseconds between event-driven renders.
     /// Prevents the display from being hammered by rapid events. Default: 10 ms.
     pub min_render_interval: Option<u64>,
+}
+
+/// FIDO2/WebAuthn authenticator configuration.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fido2TomlConfig {
+    /// Enable the FIDO2 service. Requires `fido2` plus `esp32c6_ble` Cargo features.
+    pub enabled: bool,
+    /// eFuse HMAC key slot used for credential key derivation (`0` through `5`).
+    #[serde(default)]
+    pub hmac_key_id: Option<u8>,
+    /// Two distinct matrix positions `[[row, col], [row, col]]` reserved for presence.
+    #[serde(default)]
+    pub presence_keys: Option<Vec<[u8; 2]>>,
+    /// Allow CTAP assertions with `up=false` when they name an allowed credential.
+    #[serde(default)]
+    pub allow_silent_auth: bool,
+    /// Dedicated internal flash partition for the FIDO2 credential store.
+    #[serde(default)]
+    pub flash: Option<Fido2FlashTomlConfig>,
+}
+
+/// Dedicated internal flash partition for the FIDO2 credential store.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fido2FlashTomlConfig {
+    /// Start address of the partition; must be 4 KiB aligned.
+    pub start_addr: u32,
+    /// Number of 4 KiB flash sectors in the partition.
+    pub num_sectors: u16,
 }
 
 /// Configuration for an output pin

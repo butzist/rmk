@@ -12,7 +12,11 @@ use rmk_config::resolved::hardware::{ChipSeries, DfuConfig};
 #[cfg(feature = "_dfu")]
 use rmk_config::resolved::hardware::{ExternalFlashDriver, SpiConfig};
 
-pub(crate) fn expand_flash_init(hardware: &Hardware, dfu: Option<&DfuConfig>) -> TokenStream2 {
+pub(crate) fn expand_flash_init(
+    hardware: &Hardware,
+    dfu: Option<&DfuConfig>,
+    fido2_shared_flash: bool,
+) -> TokenStream2 {
     // Only consulted by the DFU-capable chip arms below; the `#[cfg]`s strip
     // those away on other chips.
     let _ = dfu;
@@ -129,6 +133,14 @@ pub(crate) fn expand_flash_init(hardware: &Hardware, dfu: Option<&DfuConfig>) ->
         }
         ChipSeries::Esp32 => {
             hardware.storage.as_ref().map(|_| {
+                if fido2_shared_flash {
+                    return quote! {
+                        let fido_flash = ::rmk::storage::new_flash_mutex(
+                            ::esp_storage::FlashStorage::new(p.FLASH)
+                        );
+                        let storage_partition = ::rmk::storage::SharedFlash::new(&fido_flash);
+                    };
+                }
                 // Dual-core chips must park the other core during flash writes to avoid
                 // `FlashStorageError::OtherCoreRunning`.
                 let chip_name = hardware.chip.chip.to_lowercase();

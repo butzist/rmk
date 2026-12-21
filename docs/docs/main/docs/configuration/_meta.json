@@ -33,6 +33,7 @@
     ]
   },
   "display",
+  "fido2",
   "event",
   "rmk_config",
   "appendix"

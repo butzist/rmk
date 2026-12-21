@@ -21,6 +21,12 @@ impl Keyboard<'_> {
     pub(super) async fn process_user(&mut self, id: u8, event: KeyboardEvent) {
         debug!("Processing user key id: {:?}, event: {:?}", id, event);
 
+        #[cfg(feature = "fido2")]
+        if id == crate::fido2::FIDO2_PRESENCE_USER_ID {
+            crate::fido2::presence::note_user_key(event);
+            return;
+        }
+
         #[cfg(feature = "_ble")]
         {
             use crate::NUM_BLE_PROFILES;

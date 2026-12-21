@@ -19,6 +19,9 @@
 // that one is not `cfg(test)`, since `tests/` is a separate target.
 #![cfg_attr(not(any(test, feature = "std")), no_std)]
 
+#[cfg(feature = "fido2")]
+extern crate alloc;
+
 // Mutual exclusivity guard
 #[cfg(all(feature = "rynk", feature = "vial"))]
 compile_error!("features `rynk` and `vial` are mutually exclusive");
@@ -29,6 +32,14 @@ compile_error!("feature `host` requires enabling either `rynk` or `vial`");
 
 #[cfg(all(feature = "dongle", not(feature = "_ble")))]
 compile_error!("feature `dongle` requires a BLE chip feature (e.g. `nrf52840_ble`)");
+
+// Host tests exercise the CTAP workflow with a test key source; firmware still
+// requires the ESP32-C6 HMAC peripheral.
+#[cfg(all(feature = "fido2", not(feature = "esp32c6_ble"), not(feature = "std")))]
+compile_error!("feature `fido2` requires `esp32c6_ble`; FIDO2 is supported only on ESP32-C6");
+
+#[cfg(all(feature = "fido2", feature = "rynk"))]
+compile_error!("feature `fido2` is not compatible with `rynk`");
 
 #[cfg(all(feature = "usb_log", feature = "_usb_high_speed"))]
 compile_error!(
@@ -106,6 +117,8 @@ pub mod channel;
 pub mod config;
 pub mod core_traits;
 pub mod event;
+#[cfg(feature = "fido2")]
+pub mod fido2;
 pub mod hid;
 pub mod state;
 #[cfg(feature = "storage")]
