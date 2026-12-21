@@ -1,14 +1,14 @@
-//! SPI driver for the WeAct 1.54" black/white/yellow/red e-paper panel.
+//! SPI driver for JD79660AA four-color e-paper panels.
 //!
-//! The panel is 200x200 and is driven by a JD79660AA controller. Command
-//! sequences come from the [`epdsi`] crate; this module only adapts its async
-//! SPI device requirements and packs RMK's framebuffer into the panel's
-//! 2-bits-per-pixel format.
+//! Command sequences come from the [`epdsi`] crate; this module adapts its
+//! async SPI device requirements, maps draw calls, and packs RMK's framebuffer
+//! into the panel's 2-bits-per-pixel format.
 
 use core::convert::Infallible;
 use core::fmt::Debug;
 
-use embedded_graphics::pixelcolor::{PixelColor, raw::RawU2};
+use embedded_graphics::pixelcolor::PixelColor;
+use embedded_graphics::pixelcolor::raw::RawU2;
 use embedded_graphics::prelude::*;
 use embedded_hal::digital::{InputPin, OutputPin};
 use embedded_hal::spi::{ErrorKind, Operation};
@@ -22,7 +22,7 @@ use super::super::DisplayDriver;
 
 /// Pixel colors supported by the quad-color panel.
 #[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug, Default)]
-pub enum Weact154Color {
+pub enum Eink4Color {
     /// Black, raw panel code `0b00`.
     Black,
     /// White, raw panel code `0b01`.
@@ -34,7 +34,7 @@ pub enum Weact154Color {
     Red,
 }
 
-impl Weact154Color {
+impl Eink4Color {
     const fn code(self) -> u8 {
         match self {
             Self::Black => 0b00,
@@ -45,11 +45,11 @@ impl Weact154Color {
     }
 }
 
-impl PixelColor for Weact154Color {
+impl PixelColor for Eink4Color {
     type Raw = RawU2;
 }
 
-impl From<RawU2> for Weact154Color {
+impl From<RawU2> for Eink4Color {
     fn from(raw: RawU2) -> Self {
         match raw.into_inner() {
             0b00 => Self::Black,
@@ -60,8 +60,8 @@ impl From<RawU2> for Weact154Color {
     }
 }
 
-impl From<Weact154Color> for RawU2 {
-    fn from(color: Weact154Color) -> Self {
+impl From<Eink4Color> for RawU2 {
+    fn from(color: Eink4Color) -> Self {
         RawU2::new(color.code())
     }
 }
@@ -76,7 +76,7 @@ const WHITE_BYTE: u8 = 0x55;
 
 /// Rotation applied to draws before they reach the panel framebuffer.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum Weact154Rotation {
+pub enum Jd79660Rotation {
     /// No rotation.
     #[default]
     Rotate0,
@@ -92,22 +92,22 @@ const INIT_TIMEOUT: embassy_time::Duration = embassy_time::Duration::from_secs(1
 const REFRESH_TIMEOUT: embassy_time::Duration = embassy_time::Duration::from_secs(35);
 
 /// Static panel geometry for a JD79660AA quad-color panel.
-struct Weact154Panel<const W: usize, const H: usize>;
+struct Jd79660Panel<const W: usize, const H: usize>;
 
-impl<const W: usize, const H: usize> EpdPanel for Weact154Panel<W, H> {
+impl<const W: usize, const H: usize> EpdPanel for Jd79660Panel<W, H> {
     const WIDTH: u32 = W as u32;
     const HEIGHT: u32 = H as u32;
     const COLOR_MODE: ColorMode = ColorMode::QuadColor;
 }
 
 type PanelDriver<SPI, CS, DC, RST, BUSY, const W: usize, const H: usize> =
-    EpdDriver<SpiBusWrapper<CsSpi<SPI, CS>, DC, RST, BUSY>, Jd79660Controller, Weact154Panel<W, H>>;
+    EpdDriver<SpiBusWrapper<CsSpi<SPI, CS>, DC, RST, BUSY>, Jd79660Controller, Jd79660Panel<W, H>>;
 
-/// WeAct 1.54" e-paper driver using an async SPI bus and discrete control pins.
+/// JD79660 e-paper driver using an async SPI bus and discrete control pins.
 ///
 /// `SPI` must implement [`embedded_hal_async::spi::SpiBus`] with `u8` words.
 /// This driver takes ownership of the SPI bus and its chip-select pin.
-pub struct Weact154Eink<
+pub struct Jd79660Eink<
     SPI,
     CS,
     DC,
@@ -119,22 +119,22 @@ pub struct Weact154Eink<
 > {
     epd: PanelDriver<SPI, CS, DC, RST, BUSY, W, H>,
     frame: [u8; LEN],
-    rotation: Weact154Rotation,
+    rotation: Jd79660Rotation,
 }
 
 impl<SPI, CS, DC, RST, BUSY, const W: usize, const H: usize, const LEN: usize>
-    Weact154Eink<SPI, CS, DC, RST, BUSY, W, H, LEN>
+    Jd79660Eink<SPI, CS, DC, RST, BUSY, W, H, LEN>
 {
     /// Set the rotation used when mapping draw calls to panel pixels.
-    pub fn with_rotation(mut self, rotation: Weact154Rotation) -> Self {
+    pub fn with_rotation(mut self, rotation: Jd79660Rotation) -> Self {
         self.rotation = rotation;
         self
     }
 
     const fn logical_size(&self) -> (i32, i32) {
         match self.rotation {
-            Weact154Rotation::Rotate0 | Weact154Rotation::Rotate180 => (W as i32, H as i32),
-            Weact154Rotation::Rotate90 | Weact154Rotation::Rotate270 => (H as i32, W as i32),
+            Jd79660Rotation::Rotate0 | Jd79660Rotation::Rotate180 => (W as i32, H as i32),
+            Jd79660Rotation::Rotate90 | Jd79660Rotation::Rotate270 => (H as i32, W as i32),
         }
     }
 
@@ -143,17 +143,17 @@ impl<SPI, CS, DC, RST, BUSY, const W: usize, const H: usize, const LEN: usize>
     }
 }
 
-fn physical_point(rotation: Weact154Rotation, width: usize, height: usize, x: i32, y: i32) -> (i32, i32) {
+fn physical_point(rotation: Jd79660Rotation, width: usize, height: usize, x: i32, y: i32) -> (i32, i32) {
     match rotation {
-        Weact154Rotation::Rotate0 => (x, y),
-        Weact154Rotation::Rotate90 => (width as i32 - 1 - y, x),
-        Weact154Rotation::Rotate180 => (width as i32 - 1 - x, height as i32 - 1 - y),
-        Weact154Rotation::Rotate270 => (y, height as i32 - 1 - x),
+        Jd79660Rotation::Rotate0 => (x, y),
+        Jd79660Rotation::Rotate90 => (width as i32 - 1 - y, x),
+        Jd79660Rotation::Rotate180 => (width as i32 - 1 - x, height as i32 - 1 - y),
+        Jd79660Rotation::Rotate270 => (y, height as i32 - 1 - x),
     }
 }
 
 impl<SPI, CS, DC, RST, BUSY, const W: usize, const H: usize, const LEN: usize>
-    Weact154Eink<SPI, CS, DC, RST, BUSY, W, H, LEN>
+    Jd79660Eink<SPI, CS, DC, RST, BUSY, W, H, LEN>
 where
     SPI: AsyncSpiBus<u8>,
     CS: OutputPin,
@@ -175,17 +175,17 @@ where
         }
         let bus = SpiBusWrapper::new(CsSpi::new(spi, cs), dc, rst, busy);
         let controller = Jd79660Controller::new(W as u32, H as u32);
-        let epd = EpdBuilder::<_, Weact154Panel<W, H>>::new(controller).build(bus);
+        let epd = EpdBuilder::<_, Jd79660Panel<W, H>>::new(controller).build(bus);
         Self {
             epd,
             frame: [WHITE_BYTE; LEN],
-            rotation: Weact154Rotation::default(),
+            rotation: Jd79660Rotation::default(),
         }
     }
 }
 
 impl<SPI, CS, DC, RST, BUSY, const W: usize, const H: usize, const LEN: usize> OriginDimensions
-    for Weact154Eink<SPI, CS, DC, RST, BUSY, W, H, LEN>
+    for Jd79660Eink<SPI, CS, DC, RST, BUSY, W, H, LEN>
 {
     fn size(&self) -> Size {
         let (width, height) = self.logical_size();
@@ -194,9 +194,9 @@ impl<SPI, CS, DC, RST, BUSY, const W: usize, const H: usize, const LEN: usize> O
 }
 
 impl<SPI, CS, DC, RST, BUSY, const W: usize, const H: usize, const LEN: usize> DrawTarget
-    for Weact154Eink<SPI, CS, DC, RST, BUSY, W, H, LEN>
+    for Jd79660Eink<SPI, CS, DC, RST, BUSY, W, H, LEN>
 {
-    type Color = Weact154Color;
+    type Color = Eink4Color;
     type Error = Infallible;
 
     fn draw_iter<I>(&mut self, pixels: I) -> Result<(), Self::Error>
@@ -216,7 +216,7 @@ impl<SPI, CS, DC, RST, BUSY, const W: usize, const H: usize, const LEN: usize> D
 }
 
 impl<SPI, CS, DC, RST, BUSY, const W: usize, const H: usize, const LEN: usize> DisplayDriver
-    for Weact154Eink<SPI, CS, DC, RST, BUSY, W, H, LEN>
+    for Jd79660Eink<SPI, CS, DC, RST, BUSY, W, H, LEN>
 where
     SPI: AsyncSpiBus<u8>,
     CS: OutputPin,
@@ -349,7 +349,7 @@ where
     }
 }
 
-fn set_pixel(buffer: &mut [u8], width: usize, x: usize, y: usize, color: Weact154Color) {
+fn set_pixel(buffer: &mut [u8], width: usize, x: usize, y: usize, color: Eink4Color) {
     let index = y * (width / 4) + x / 4;
     let shift = 6 - (x % 4) * 2;
     if let Some(byte) = buffer.get_mut(index) {
@@ -365,13 +365,13 @@ mod tests {
     fn framebuffer_packs_two_bits_per_pixel_msb_first() {
         let mut buffer = [0xFFu8; FRAMEBUFFER_LEN];
 
-        set_pixel(&mut buffer, WIDTH, 0, 0, Weact154Color::Black);
-        set_pixel(&mut buffer, WIDTH, 1, 0, Weact154Color::White);
-        set_pixel(&mut buffer, WIDTH, 2, 0, Weact154Color::Yellow);
-        set_pixel(&mut buffer, WIDTH, 3, 0, Weact154Color::Red);
+        set_pixel(&mut buffer, WIDTH, 0, 0, Eink4Color::Black);
+        set_pixel(&mut buffer, WIDTH, 1, 0, Eink4Color::White);
+        set_pixel(&mut buffer, WIDTH, 2, 0, Eink4Color::Yellow);
+        set_pixel(&mut buffer, WIDTH, 3, 0, Eink4Color::Red);
         assert_eq!(buffer[0], 0b00_01_10_11);
 
-        set_pixel(&mut buffer, WIDTH, 199, 199, Weact154Color::Black);
+        set_pixel(&mut buffer, WIDTH, 199, 199, Eink4Color::Black);
         assert_eq!(buffer[FRAMEBUFFER_LEN - 1], 0b11_11_11_00);
     }
 
@@ -379,24 +379,18 @@ mod tests {
     fn rotation_maps_non_square_logical_points_inside_physical_panel() {
         let width = 200;
         let height = 100;
+        assert_eq!(physical_point(Jd79660Rotation::Rotate90, width, height, 0, 0), (199, 0));
         assert_eq!(
-            physical_point(Weact154Rotation::Rotate90, width, height, 0, 0),
+            physical_point(Jd79660Rotation::Rotate90, width, height, 99, 199),
+            (0, 99)
+        );
+        assert_eq!(physical_point(Jd79660Rotation::Rotate270, width, height, 0, 0), (0, 99));
+        assert_eq!(
+            physical_point(Jd79660Rotation::Rotate270, width, height, 99, 199),
             (199, 0)
         );
         assert_eq!(
-            physical_point(Weact154Rotation::Rotate90, width, height, 99, 199),
-            (0, 99)
-        );
-        assert_eq!(
-            physical_point(Weact154Rotation::Rotate270, width, height, 0, 0),
-            (0, 99)
-        );
-        assert_eq!(
-            physical_point(Weact154Rotation::Rotate270, width, height, 99, 199),
-            (199, 0)
-        );
-        assert_eq!(
-            physical_point(Weact154Rotation::Rotate180, width, height, 0, 0),
+            physical_point(Jd79660Rotation::Rotate180, width, height, 0, 0),
             (199, 99)
         );
     }
@@ -404,13 +398,13 @@ mod tests {
     #[test]
     fn colors_round_trip_through_raw_codes() {
         for color in [
-            Weact154Color::Black,
-            Weact154Color::White,
-            Weact154Color::Yellow,
-            Weact154Color::Red,
+            Eink4Color::Black,
+            Eink4Color::White,
+            Eink4Color::Yellow,
+            Eink4Color::Red,
         ] {
             let raw: RawU2 = color.into();
-            assert_eq!(Weact154Color::from(raw), color);
+            assert_eq!(Eink4Color::from(raw), color);
         }
     }
 }

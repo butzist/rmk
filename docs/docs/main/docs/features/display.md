@@ -9,7 +9,7 @@ RMK has built-in support for OLED and other small displays through the `DisplayP
 | SSD1306      | SSD1306                                                                                       | `ssd1306`          |
 | oled-async   | SH1106, SH1107, SH1108, SSD1309                                                               | `oled_async`       |
 | lcd-async    | GC9107, GC9A01, ILI9225, ILI9341, ILI9342C, ILI9486, ILI9488, RM67162, ST7735, ST7789, ST7796 | `lcd_async`        |
-| JD79660      | WeAct 1.54" quad-color e-paper (JD79660AA) on ESP32-C6                                        | `eink_weact_154`   |
+| JD79660      | 4-color e-paper panels (JD79660AA) on ESP32-C6                                                | `eink_jd79660`   |
 
 There is also a per-chip feature flag for each supported chip (for example `sh1106` or `st7789`) which simply enables the corresponding driver feature.
 
@@ -24,7 +24,7 @@ There is also a per-chip feature flag for each supported chip (for example `sh11
 | SSD1309  | 128x64                                      |
 | JD79660  | 200x200 by default; any width that is a positive multiple of four and any positive height |
 
-All OLED drivers support 0, 90, 180 and 270 degree rotation. LCD resolutions are set via the `W`/`H` parameters of `LcdAsyncDisplay`. The JD79660 driver also supports those rotations and uses the `resolution` field in `keyboard.toml`. The `resolution` must match the physical panel; the built-in status renderer is laid out for the WeAct 1.54" 200x200 panel, so use a custom renderer for other resolutions.
+All OLED drivers support 0, 90, 180 and 270 degree rotation. LCD resolutions are set via the `W`/`H` parameters of `LcdAsyncDisplay`. The JD79660 driver also supports those rotations and uses the `resolution` field in `keyboard.toml`. The `resolution` must match the physical panel; the built-in status renderer is laid out for 200x200 panels, so use a custom renderer for other resolutions.
 
 ## Built-in Renderers
 
@@ -32,7 +32,7 @@ RMK ships three renderers out of the box:
 
 - **`LogoRenderer`** — displays the RMK logo. Used by default for OLED displays when you don't specify a renderer.
 - **`OledRenderer`** — full keyboard status screen: layer, WPM, modifier indicators, Caps/Num Lock, battery level, BLE status, and split keyboard connection state. Layout adapts automatically between landscape and portrait orientations. Uses `BinaryColor`.
-- **`Weact154Renderer`** — status screen for the WeAct 1.54" quad-color e-paper panel, laid out for its 200x200 resolution. Used by default for `jd79660`. Uses `rmk::display::drivers::weact_154::Weact154Color` (black, white, yellow, red).
+- **`Eink4ColorRenderer`** — slow-refresh status screen for 4-color e-paper panels, laid out for 200x200. Used by default for `jd79660`. Shows stable BLE/split connection state, Caps/Num lock, battery percentage and charging state, and a sleeping screen. Visible changes are debounced for 3 s, refreshes are limited to at least 30 s apart, and battery percentage polling runs every 10 minutes. Uses `rmk::display::drivers::jd79660::Eink4Color` (black, white, yellow, red).
 
 Color LCDs (`lcd_async`) use the `Rgb565` color type, so they need a [custom renderer](#custom-renderers).
 
@@ -105,17 +105,17 @@ A complete SH1106 keyboard is in the [`rp2040_oled`](https://github.com/rmk-rs/r
 
 ### JD79660 e-paper (ESP32-C6)
 
-For `use_rust` keyboards, wrap an async SPI bus and the panel control pins in `Weact154Eink`. `keyboard.toml` users get this wiring automatically by setting `driver = "jd79660"` and enabling `display` plus `eink_weact_154`.
+For `use_rust` keyboards, wrap an async SPI bus and the panel control pins in `Jd79660Eink`. `keyboard.toml` users get this wiring automatically by setting `driver = "jd79660"` and enabling `display` plus `eink_jd79660`.
 
 ```rust
-use rmk::display::drivers::weact_154::{Weact154Eink, Weact154Rotation};
-use rmk::display::{DisplayProcessor, Weact154Renderer};
+use rmk::display::drivers::jd79660::{Jd79660Eink, Jd79660Rotation};
+use rmk::display::{DisplayProcessor, Eink4ColorRenderer};
 
 // `spi` is an async SPI bus; cs/dc/rst/busy are ESP32-C6 GPIO pins.
-let display = Weact154Eink::<_, _, _, _, _, 200, 200, 10_000>::new(spi, cs, dc, rst, busy)
-    .with_rotation(Weact154Rotation::Rotate90);
+let display = Jd79660Eink::<_, _, _, _, _, 200, 200, 10_000>::new(spi, cs, dc, rst, busy)
+    .with_rotation(Jd79660Rotation::Rotate90);
 
-let mut eink = DisplayProcessor::with_renderer(display, Weact154Renderer::default());
+let mut eink = DisplayProcessor::with_renderer(display, Eink4ColorRenderer::default());
 ```
 
 ### Color LCDs / lcd-async

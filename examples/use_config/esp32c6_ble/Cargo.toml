@@ -16,7 +16,7 @@ bench = false
 [dependencies]
 rmk = { path = "../../../rmk", default-features = false, features = [
     "display",
-    "eink_weact_154",
+    "eink_jd79660",
     "esp32c6_ble",
     "log",
     "storage",

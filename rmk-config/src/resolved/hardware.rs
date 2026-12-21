@@ -259,7 +259,7 @@ impl crate::KeyboardTomlConfig {
                         display.size, resolution.0, resolution.1, resolution.0, resolution.1
                     ));
                 }
-                display.renderer.get_or_insert_with(|| "Weact154Renderer".into());
+                display.renderer.get_or_insert_with(|| "Eink4ColorRenderer".into());
             }
             (DisplayDriver::Jd79660, CommunicationProtocol::I2c(_)) => {
                 return Err(format!("{section} driver = \"jd79660\" requires {protocol_section}"));

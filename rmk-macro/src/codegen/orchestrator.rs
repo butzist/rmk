@@ -98,9 +98,9 @@ pub(crate) fn parse_keyboard_mod(item_mod: syn::ItemMod) -> TokenStream2 {
             display.driver,
             rmk_config::resolved::hardware::DisplayDriver::Jd79660
         )
-    }) && !is_feature_enabled(&rmk_features, "eink_weact_154")
+    }) && !is_feature_enabled(&rmk_features, "eink_jd79660")
     {
-        panic!("driver = \"jd79660\" requires the \"eink_weact_154\" Cargo feature for rmk");
+        panic!("driver = \"jd79660\" requires the \"eink_jd79660\" Cargo feature for rmk");
     }
 
     // Reject oversized strings before firmware initialization.

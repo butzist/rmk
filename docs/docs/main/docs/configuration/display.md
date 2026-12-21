@@ -14,9 +14,9 @@ Configures the display for non-split keyboards. For split keyboards, use `[split
 | `size`                | Yes      | —                                            | Display size. OLED drivers accept the `WIDTHxHEIGHT` values below; `jd79660` accepts `1.54` or its pixel resolution                                     |
 | `resolution`          | No       | —                                            | Pixel resolution as `WIDTHxHEIGHT`, matching the physical panel. Defaults to `200x200` for `jd79660`; unused by OLED drivers                              |
 | `rotation`            | No       | `0`                                          | Display rotation in degrees: `0`, `90`, `180`, or `270`                                                                                                  |
-| `renderer`            | No       | OLED: `"LogoRenderer"`; JD79660: `"Weact154Renderer"` | Renderer to use. Built-in: `"OledRenderer"`, `"LogoRenderer"`, `"Weact154Renderer"`. Custom: full Rust path; the type must implement `Default`   |
-| `render_interval`     | No       | —                                            | Poll interval in ms for periodic redraws (animations). Omit for event-driven only                                                                        |
-| `min_render_interval` | No       | `33`                                         | Minimum time in ms between event-driven renders. Coalesces rapid events to avoid flickering                                                              |
+| `renderer`            | No       | OLED: `"LogoRenderer"`; JD79660: `"Eink4ColorRenderer"` | Renderer to use. Built-in: `"OledRenderer"`, `"LogoRenderer"`, `"Eink4ColorRenderer"`. Custom: full Rust path; the type must implement `Default`   |
+| `render_interval`     | No       | — (JD79660: `600000`)                        | Poll interval in ms for periodic redraws (animations). Omit for event-driven only; `jd79660` defaults to a 10-minute battery refresh poll                   |
+| `min_render_interval` | No       | `33` (JD79660: `30000`)                      | Minimum time in ms between event-driven renders. Coalesces rapid events; `jd79660` enforces a 30 s minimum                                               |
 
 Supported `size` values per driver:
 
@@ -25,7 +25,7 @@ Supported `size` values per driver:
 - `sh1107`: `64x128`, `128x128`
 - `sh1108`: `64x160`, `96x160`, `128x160`, `160x160`
 - `ssd1309`: `128x64`
-- `jd79660`: `1.54` or `WIDTHxHEIGHT`; the default panel is `200x200`. The driver supports any positive width that is a multiple of four and any positive height, but the built-in renderer is laid out for `200x200`.
+- `jd79660`: `1.54` or `WIDTHxHEIGHT`; the default panel is `200x200`. The driver supports any positive width that is a multiple of four and any positive height, but the built-in `Eink4ColorRenderer` is laid out for `200x200`.
 
 ### `[display.protocol.i2c]`
 
@@ -51,7 +51,7 @@ Supported `size` values per driver:
 | `rst`      | Yes      | —           | Reset pin; required by `jd79660`                                  |
 | `busy`     | Yes      | —           | Busy pin; required by `jd79660`                                   |
 
-SPI displays currently support only `jd79660` on ESP32-C6. Enable the `display` and `eink_weact_154` Cargo features for `rmk`.
+SPI displays currently support only `jd79660` on ESP32-C6. Enable the `display` and `eink_jd79660` Cargo features for `rmk`.
 
 ### Examples
 
@@ -100,7 +100,7 @@ driver = "jd79660"
 size = "1.54"
 resolution = "200x200"
 rotation = 90
-min_render_interval = 1000
+min_render_interval = 30000
 
 [display.protocol.spi]
 instance = "SPI2"

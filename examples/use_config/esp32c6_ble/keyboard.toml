@@ -60,7 +60,7 @@ driver = "jd79660"
 size = "1.54"
 resolution = "200x200"
 rotation = 90
-min_render_interval = 1000
+min_render_interval = 30000
 
 [display.protocol.spi]
 instance = "SPI2"

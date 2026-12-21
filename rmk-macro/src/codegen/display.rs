@@ -223,7 +223,7 @@ fn expand_display_driver_init(config: &DisplayConfig) -> TokenStream {
             };
 
             quote! {
-                let display = ::rmk::display::drivers::weact_154::Weact154Eink::<_, _, _, _, _, #width, #height, #framebuffer_len>::new(
+                let display = ::rmk::display::drivers::jd79660::Jd79660Eink::<_, _, _, _, _, #width, #height, #framebuffer_len>::new(
                     display_spi,
                     ::esp_hal::gpio::Output::new(
                         p.#cs,
@@ -245,7 +245,7 @@ fn expand_display_driver_init(config: &DisplayConfig) -> TokenStream {
                         ::esp_hal::gpio::InputConfig::default().with_pull(::esp_hal::gpio::Pull::None),
                     ),
                 )
-                .with_rotation(::rmk::display::drivers::weact_154::Weact154Rotation::#rotation);
+                .with_rotation(::rmk::display::drivers::jd79660::Jd79660Rotation::#rotation);
             }
         }
         DisplayDriver::Ssd1306 => {
@@ -281,10 +281,9 @@ fn expand_display_driver_init(config: &DisplayConfig) -> TokenStream {
 }
 
 fn expand_display_processor_init(config: &DisplayConfig) -> TokenStream {
-    let renderer_path = config
-        .renderer
-        .as_deref()
-        .or_else(|| matches!(config.driver, DisplayDriver::Jd79660).then_some("Weact154Renderer"));
+    let renderer_path = config.renderer.as_deref().or_else(|| {
+        matches!(config.driver, DisplayDriver::Jd79660).then_some("Eink4ColorRenderer")
+    });
     let constructor = if let Some(renderer_path) = renderer_path {
         // Allow bare names like "OledRenderer" as shorthand for "::rmk::display::OledRenderer".
         let full_path = if renderer_path.contains("::") {
@@ -462,13 +461,13 @@ mod tests {
         let task = compact(task.expect("e-ink display should register a processor task"));
 
         assert!(
-            init.contains("Weact154Eink::<_,_,_,_,_,200usize,200usize,10000usize>"),
+            init.contains("Jd79660Eink::<_,_,_,_,_,200usize,200usize,10000usize>"),
             "{init}"
         );
         assert!(init.contains("p.GPIO12"), "{init}");
-        assert!(init.contains("Weact154Rotation::Rotate90"), "{init}");
+        assert!(init.contains("Jd79660Rotation::Rotate90"), "{init}");
         assert!(
-            init.contains("::rmk::display::Weact154Renderer::default()"),
+            init.contains("::rmk::display::Eink4ColorRenderer::default()"),
             "{init}"
         );
         assert!(
