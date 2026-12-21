@@ -10,33 +10,16 @@ use alloc::vec::Vec;
 use ctap2::{AsyncBackend, Backend, BackendError, NewKey, UvPolicy};
 use embedded_storage_async::nor_flash::MultiwriteNorFlash as AsyncMultiwriteNorFlash;
 use p256::PublicKey;
-use p256::ecdsa::DerSignature;
-use p256::ecdsa::SigningKey;
 use p256::ecdsa::signature::Signer;
+use p256::ecdsa::{DerSignature, SigningKey};
 use zeroize::Zeroize;
 
-#[cfg(feature = "esp32c6_ble")]
-use embassy_time::Timer;
-#[cfg(feature = "esp32c6_ble")]
-use esp_hal::hmac::{Hmac, HmacPurpose, KeyId};
-
+use super::security::{AsyncKeyDerivation, KeyDerivation};
 use super::store::{AsyncFidoStore, FidoStore};
 
 const KEY_DERIVATION_DOMAIN: &[u8] = b"rmk-fido2/p256/v1";
 const RANDOM_DOMAIN: &[u8] = b"rmk-fido2/random/v1";
 const DERIVED_KEY_LEN: usize = 32;
-#[cfg(feature = "esp32c6_ble")]
-const HMAC_POLL_LIMIT: usize = 1024;
-
-/// Deterministic key material source, backed by eFuse HMAC in firmware.
-pub(crate) trait KeyDerivation {
-    fn derive(&mut self, domain: &[u8], a: &[u8], b: &[u8], out: &mut [u8]) -> Result<(), BackendError>;
-}
-
-#[allow(async_fn_in_trait)]
-pub(crate) trait AsyncKeyDerivation {
-    async fn derive(&mut self, domain: &[u8], a: &[u8], b: &[u8], out: &mut [u8]) -> Result<(), BackendError>;
-}
 
 /// CTAP2 backend using derived P-256 scalars and software ECDSA signing.
 pub(crate) struct FidoBackend<'flash, F, K>
@@ -249,107 +232,8 @@ where
     }
 }
 
-/// eFuse HMAC key source for ESP32-C6 firmware.
 #[cfg(feature = "esp32c6_ble")]
-pub(crate) struct C6KeyDerivation<'hmac, 'hw> {
-    hmac: &'hmac mut Hmac<'hw>,
-    key_id: KeyId,
-}
-
-#[cfg(feature = "esp32c6_ble")]
-impl<'hmac, 'hw> C6KeyDerivation<'hmac, 'hw> {
-    pub(crate) fn new(hmac: &'hmac mut Hmac<'hw>, key_id: KeyId) -> Self {
-        Self { hmac, key_id }
-    }
-
-    /// HMAC-SHA256 with the eFuse key, split into up to three message parts.
-    fn hmac3(&mut self, a: &[u8], b: &[u8], c: &[u8], out: &mut [u8]) -> Result<(), BackendError> {
-        self.hmac.init();
-        if self.hmac.configure(HmacPurpose::ToUser, self.key_id).is_err() {
-            return Err(BackendError::Failed(String::from(
-                "HMAC eFuse key is missing or has the wrong purpose",
-            )));
-        }
-        for part in [a, b, c] {
-            if part.is_empty() {
-                continue;
-            }
-            let mut remaining = part;
-            for _ in 0..HMAC_POLL_LIMIT {
-                match self.hmac.update(remaining) {
-                    Ok(rest) => {
-                        remaining = rest;
-                        if remaining.is_empty() {
-                            break;
-                        }
-                    }
-                    Err(_) => core::hint::spin_loop(),
-                }
-            }
-            if !remaining.is_empty() {
-                return Err(BackendError::Failed(String::from("HMAC busy timeout")));
-            }
-        }
-        for _ in 0..HMAC_POLL_LIMIT {
-            if self.hmac.finalize(out).is_ok() {
-                return Ok(());
-            }
-            core::hint::spin_loop();
-        }
-        Err(BackendError::Failed(String::from("HMAC busy timeout")))
-    }
-
-    async fn hmac3_async(&mut self, a: &[u8], b: &[u8], c: &[u8], out: &mut [u8]) -> Result<(), BackendError> {
-        self.hmac.init();
-        if self.hmac.configure(HmacPurpose::ToUser, self.key_id).is_err() {
-            return Err(BackendError::Failed(String::from(
-                "HMAC eFuse key is missing or has the wrong purpose",
-            )));
-        }
-        for part in [a, b, c] {
-            if part.is_empty() {
-                continue;
-            }
-            let mut remaining = part;
-            for _ in 0..HMAC_POLL_LIMIT {
-                match self.hmac.update(remaining) {
-                    Ok(rest) => {
-                        remaining = rest;
-                        if remaining.is_empty() {
-                            break;
-                        }
-                    }
-                    Err(_) => {}
-                }
-                Timer::after_micros(10).await;
-            }
-            if !remaining.is_empty() {
-                return Err(BackendError::Failed(String::from("HMAC busy timeout")));
-            }
-        }
-        for _ in 0..HMAC_POLL_LIMIT {
-            if self.hmac.finalize(out).is_ok() {
-                return Ok(());
-            }
-            Timer::after_micros(10).await;
-        }
-        Err(BackendError::Failed(String::from("HMAC busy timeout")))
-    }
-}
-
-#[cfg(feature = "esp32c6_ble")]
-impl KeyDerivation for C6KeyDerivation<'_, '_> {
-    fn derive(&mut self, domain: &[u8], a: &[u8], b: &[u8], out: &mut [u8]) -> Result<(), BackendError> {
-        self.hmac3(domain, a, b, out)
-    }
-}
-
-#[cfg(feature = "esp32c6_ble")]
-impl AsyncKeyDerivation for C6KeyDerivation<'_, '_> {
-    async fn derive(&mut self, domain: &[u8], a: &[u8], b: &[u8], out: &mut [u8]) -> Result<(), BackendError> {
-        self.hmac3_async(domain, a, b, out).await
-    }
-}
+use super::security::esp32c6::C6KeyDerivation;
 
 #[cfg(feature = "esp32c6_ble")]
 pub(crate) type C6Backend<'hmac, 'hw, 'flash, F> = FidoBackend<'flash, F, C6KeyDerivation<'hmac, 'hw>>;

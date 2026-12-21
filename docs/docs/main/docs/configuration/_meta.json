@@ -34,6 +34,7 @@
   },
   "display",
   "fido2",
+  "fido2-security",
   "event",
   "rmk_config",
   "appendix"

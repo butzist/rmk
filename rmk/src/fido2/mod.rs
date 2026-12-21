@@ -9,42 +9,43 @@
 
 mod backend;
 pub(crate) mod presence;
+pub mod security;
 mod store;
 #[cfg(test)]
 mod tests;
 
 use alloc::vec::Vec;
-
-use ctap2::{
-    Authenticator, AuthenticatorConfig, Bytes, Presence, PresenceError, PresenceRequest, UserPresence, UvPolicy,
-};
+#[cfg(feature = "esp32c6_ble")]
+use core::ops::Range;
 
 #[cfg(feature = "esp32c6_ble")]
 use ctap2::{AsyncAuthenticator, AsyncUserPresence, Status};
-use embassy_sync::channel::Channel;
-use embedded_storage_async::nor_flash::MultiwriteNorFlash as AsyncMultiwriteNorFlash;
-
-#[cfg(feature = "esp32c6_ble")]
-use core::ops::Range;
+use ctap2::{
+    Authenticator, AuthenticatorConfig, Bytes, Presence, PresenceError, PresenceRequest, UserPresence, UvPolicy,
+};
 #[cfg(feature = "esp32c6_ble")]
 use embassy_futures::select::{Either, Either3, select, select3};
+use embassy_sync::channel::Channel;
 #[cfg(feature = "esp32c6_ble")]
 use embassy_time::{Duration, Instant, Timer};
 #[cfg(feature = "esp32c6_ble")]
 use embedded_storage::nor_flash::MultiwriteNorFlash;
+use embedded_storage_async::nor_flash::MultiwriteNorFlash as AsyncMultiwriteNorFlash;
 #[cfg(feature = "esp32c6_ble")]
 use esp_hal::hmac::{Hmac, KeyId};
-
 pub use presence::FIDO2_PRESENCE_USER_ID;
 #[cfg(feature = "esp32c6_ble")]
 use store::AsyncFidoStore;
 pub use store::{FidoStore, MAX_CREDENTIALS};
 
 #[cfg(feature = "esp32c6_ble")]
-use self::backend::{AsyncFidoBackend, AsyncKeyDerivation, C6KeyDerivation};
-use self::backend::{FidoBackend, KeyDerivation};
+use self::backend::AsyncFidoBackend;
+use self::backend::FidoBackend;
 #[cfg(feature = "esp32c6_ble")]
 use self::presence::PRESENCE_EVENTS;
+#[cfg(feature = "esp32c6_ble")]
+use self::security::esp32c6::C6KeyDerivation;
+pub use self::security::{AsyncKeyDerivation, JtagError, JtagReenable, KeyDerivation, SecureBoot, parse_debug_token};
 use crate::RawMutex;
 #[cfg(feature = "esp32c6_ble")]
 use crate::core_traits::Runnable;

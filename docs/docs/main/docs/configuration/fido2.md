@@ -49,3 +49,8 @@ num_sectors = 16
 ```
 
 Top-level `[fido2]` is rejected on split keyboards, and `[split.peripheral.fido2]` is not supported.
+
+
+For ESP32-C6 key provisioning, Secure Boot V2, flash encryption, JTAG lockout,
+and the `KeyDerivation`/`SecureBoot`/`JtagReenable` interfaces, see
+[ESP32-C6 security and provisioning](./fido2-security).
