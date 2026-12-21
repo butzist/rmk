@@ -1648,6 +1648,21 @@ pub struct SpiConfig {
     pub cpi: Option<u32>,
     pub tx_dma: Option<String>,
     pub rx_dma: Option<String>,
+    /// Bus frequency in Hz. Display drivers default this when omitted.
+    #[serde(default)]
+    pub frequency: Option<u32>,
+    /// SPI mode number (`0` through `3`). Display drivers default this when omitted.
+    #[serde(default)]
+    pub mode: Option<u8>,
+    /// Data/command pin used by SPI displays.
+    #[serde(default)]
+    pub dc: Option<String>,
+    /// Reset pin used by SPI displays.
+    #[serde(default)]
+    pub rst: Option<String>,
+    /// Busy pin used by e-paper displays.
+    #[serde(default)]
+    pub busy: Option<String>,
 }
 
 /// I2C config
@@ -1681,6 +1696,8 @@ pub enum DisplayDriver {
     Sh1107,
     Sh1108,
     Ssd1309,
+    /// WeAct 1.54" quad-color e-paper panel driven by a JD79660AA.
+    Jd79660,
 }
 
 /// Display configuration
@@ -1690,6 +1707,10 @@ pub struct DisplayConfig {
     pub driver: DisplayDriver,
     pub protocol: CommunicationProtocol,
     pub size: String,
+    /// Pixel resolution as `WIDTHxHEIGHT`. Required for the JD79660 driver;
+    /// defaults to its native `200x200` panel when omitted.
+    #[serde(default)]
+    pub resolution: Option<String>,
     #[serde(default)]
     pub rotation: u16,
     pub renderer: Option<String>,
@@ -1699,6 +1720,33 @@ pub struct DisplayConfig {
     /// Minimum time in milliseconds between event-driven renders.
     /// Prevents the display from being hammered by rapid events. Default: 10 ms.
     pub min_render_interval: Option<u64>,
+}
+
+impl DisplayConfig {
+    /// Parse the effective pixel resolution (`WIDTHxHEIGHT`).
+    pub fn parse_resolution(&self) -> Result<(u32, u32), String> {
+        let value = self.resolution.as_deref().unwrap_or(&self.size);
+        parse_display_resolution(value)
+    }
+}
+
+/// Parse a `WIDTHxHEIGHT` display resolution.
+pub fn parse_display_resolution(value: &str) -> Result<(u32, u32), String> {
+    let (width, height) = value
+        .split_once('x')
+        .ok_or_else(|| format!("Invalid display resolution '{value}': expected WIDTHxHEIGHT, for example 200x200"))?;
+    let width: u32 = width
+        .parse()
+        .map_err(|_| format!("Invalid display resolution '{value}': width must be a number"))?;
+    let height: u32 = height
+        .parse()
+        .map_err(|_| format!("Invalid display resolution '{value}': height must be a number"))?;
+    if width == 0 || height == 0 || !width.is_multiple_of(4) {
+        return Err(format!(
+            "Invalid display resolution '{value}': width must be a positive multiple of four and height must be positive"
+        ));
+    }
+    Ok((width, height))
 }
 
 /// FIDO2/WebAuthn authenticator configuration.

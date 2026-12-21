@@ -4,32 +4,35 @@ RMK has built-in support for OLED and other small displays through the `DisplayP
 
 ## Supported Drivers
 
-| Driver     | Chip(s)                                                                                       | Feature flag |
-| ---------- | --------------------------------------------------------------------------------------------- | ------------ |
-| SSD1306    | SSD1306                                                                                       | `ssd1306`    |
-| oled-async | SH1106, SH1107, SH1108, SSD1309                                                               | `oled_async` |
-| lcd-async  | GC9107, GC9A01, ILI9225, ILI9341, ILI9342C, ILI9486, ILI9488, RM67162, ST7735, ST7789, ST7796 | `lcd_async`  |
+| Driver       | Chip(s)                                                                                       | Feature flag       |
+| ------------ | --------------------------------------------------------------------------------------------- | ------------------ |
+| SSD1306      | SSD1306                                                                                       | `ssd1306`          |
+| oled-async   | SH1106, SH1107, SH1108, SSD1309                                                               | `oled_async`       |
+| lcd-async    | GC9107, GC9A01, ILI9225, ILI9341, ILI9342C, ILI9486, ILI9488, RM67162, ST7735, ST7789, ST7796 | `lcd_async`        |
+| JD79660      | WeAct 1.54" quad-color e-paper (JD79660AA) on ESP32-C6                                        | `eink_weact_154`   |
 
 There is also a per-chip feature flag for each supported chip (for example `sh1106` or `st7789`) which simply enables the corresponding driver feature.
 
 ### Supported Sizes
 
-| Driver  | Supported resolutions               |
-| ------- | ----------------------------------- |
-| SSD1306 | 128x64, 128x32, 96x16, 72x40, 64x48 |
-| SH1106  | 128x64                              |
-| SH1107  | 64x128, 128x128                     |
-| SH1108  | 64x160, 96x160, 128x160, 160x160    |
-| SSD1309 | 128x64                              |
+| Driver   | Supported resolutions                       |
+| -------- | ------------------------------------------- |
+| SSD1306  | 128x64, 128x32, 96x16, 72x40, 64x48         |
+| SH1106   | 128x64                                      |
+| SH1107   | 64x128, 128x128                             |
+| SH1108   | 64x160, 96x160, 128x160, 160x160            |
+| SSD1309  | 128x64                                      |
+| JD79660  | 200x200 by default; other widths must be multiples of four |
 
-All OLED drivers support 0, 90, 180 and 270 degree rotation. LCD resolutions are set via the `W`/`H` parameters of `LcdAsyncDisplay`.
+All OLED drivers support 0, 90, 180 and 270 degree rotation. LCD resolutions are set via the `W`/`H` parameters of `LcdAsyncDisplay`. The JD79660 driver also supports those rotations and uses the `resolution` field in `keyboard.toml`.
 
 ## Built-in Renderers
 
-RMK ships two renderers out of the box (both monochrome, for `BinaryColor` displays):
+RMK ships three renderers out of the box:
 
-- **`LogoRenderer`** — displays the RMK logo. Used by default when you don't specify a renderer.
-- **`OledRenderer`** — full keyboard status screen: layer, WPM, modifier indicators, Caps/Num Lock, battery level, BLE status, and split keyboard connection state. Layout adapts automatically between landscape and portrait orientations.
+- **`LogoRenderer`** — displays the RMK logo. Used by default for OLED displays when you don't specify a renderer.
+- **`OledRenderer`** — full keyboard status screen: layer, WPM, modifier indicators, Caps/Num Lock, battery level, BLE status, and split keyboard connection state. Layout adapts automatically between landscape and portrait orientations. Uses `BinaryColor`.
+- **`Weact154Renderer`** — status screen for the WeAct 1.54" quad-color e-paper panel. Used by default for `jd79660`. Uses `Weact154Color` (black, white, yellow, red).
 
 Color LCDs (`lcd_async`) use the `Rgb565` color type, so they need a [custom renderer](#custom-renderers).
 
@@ -99,6 +102,21 @@ let mut oled = DisplayProcessor::new(display);
 ```
 
 A complete SH1106 keyboard is in the [`rp2040_oled`](https://github.com/rmk-rs/rmk/blob/main/examples/use_rust/rp2040_oled/src/main.rs) example.
+
+### JD79660 e-paper (ESP32-C6)
+
+For `use_rust` keyboards, wrap an async SPI bus and the panel control pins in `Weact154Eink`. `keyboard.toml` users get this wiring automatically by setting `driver = "jd79660"` and enabling `display` plus `eink_weact_154`.
+
+```rust
+use rmk::display::drivers::weact_154::{Weact154Eink, Weact154Rotation};
+use rmk::display::{DisplayProcessor, Weact154Renderer};
+
+// `spi` is an async SPI bus; cs/dc/rst/busy are ESP32-C6 GPIO pins.
+let display = Weact154Eink::<_, _, _, _, 200, 200, 10_000>::new(spi, cs, dc, rst, busy)
+    .with_rotation(Weact154Rotation::Rotate90);
+
+let mut eink = DisplayProcessor::with_renderer(display, Weact154Renderer::default());
+```
 
 ### Color LCDs / lcd-async
 

@@ -15,6 +15,8 @@ bench = false
 
 [dependencies]
 rmk = { path = "../../../rmk", default-features = false, features = [
+    "display",
+    "eink_weact_154",
     "esp32c6_ble",
     "fido2",
     "log",
@@ -23,6 +25,7 @@ rmk = { path = "../../../rmk", default-features = false, features = [
 ] }
 
 embassy-executor = { version = "0.10" }
+embassy-time = { version = "0.5" }
 esp-alloc = { version = "0.12" }
 esp-backtrace = { version = "0.21", features = [
     "esp32c6",

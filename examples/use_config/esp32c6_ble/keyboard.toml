@@ -55,6 +55,25 @@ _  _      _
 # numslock.pin = "GPIO10"
 # numslock.low_active = true
 
+[display]
+driver = "jd79660"
+size = "1.54"
+resolution = "200x200"
+rotation = 90
+min_render_interval = 1000
+
+[display.protocol.spi]
+instance = "SPI2"
+sck = "GPIO10"
+mosi = "GPIO11"
+miso = ""
+cs = "GPIO12"
+frequency = 2_000_000
+mode = 0
+dc = "GPIO13"
+rst = "GPIO14"
+busy = "GPIO15"
+
 [storage]
 # Storage is enabled by default.
 # enabled = false

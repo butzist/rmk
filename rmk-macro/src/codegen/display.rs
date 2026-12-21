@@ -2,8 +2,9 @@ use std::collections::BTreeMap;
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
+use rmk_config::parse_display_resolution;
 use rmk_config::resolved::hardware::{
-    ChipSeries, CommunicationProtocol, DisplayConfig, DisplayDriver, I2cConfig,
+    ChipSeries, CommunicationProtocol, DisplayConfig, DisplayDriver, I2cConfig, SpiConfig,
 };
 
 /// Generate display initialization, interrupt bindings, and the processor task.
@@ -14,14 +15,15 @@ pub(crate) fn expand_display_config(
     let Some(config) = config else {
         return (TokenStream::new(), TokenStream::new(), None);
     };
-    let CommunicationProtocol::I2c(i2c) = &config.protocol else {
-        panic!("SPI display interface is not yet supported");
+
+    let (protocol_init, interrupts) = match &config.protocol {
+        CommunicationProtocol::I2c(i2c) => expand_i2c(chip_series, i2c),
+        CommunicationProtocol::Spi(spi) => (expand_spi_init(chip_series, spi), TokenStream::new()),
     };
-    let (i2c_init, interrupts) = expand_i2c(chip_series, i2c);
-    let driver_init = expand_display_driver_init(config, i2c.address);
+    let driver_init = expand_display_driver_init(config);
     let processor_init = expand_display_processor_init(config);
     let init = quote! {
-        #i2c_init
+        #protocol_init
         #driver_init
         #processor_init
     };
@@ -135,21 +137,121 @@ fn expand_i2c(chip_series: &ChipSeries, i2c: &I2cConfig) -> (TokenStream, TokenS
     }
 }
 
-fn expand_display_driver_init(config: &DisplayConfig, address: u8) -> TokenStream {
-    let rotation = match config.rotation {
-        0 => quote! { Rotate0 },
-        90 => quote! { Rotate90 },
-        180 => quote! { Rotate180 },
-        270 => quote! { Rotate270 },
-        rotation => panic!(
-            "Unsupported display rotation '{}'. Supported: 0, 90, 180, 270",
-            rotation
-        ),
-    };
 
+fn expand_spi_init(chip_series: &ChipSeries, spi: &SpiConfig) -> TokenStream {
+    if *chip_series != ChipSeries::Esp32 {
+        panic!("SPI display interfaces are supported only on ESP32");
+    }
+
+    let instance = format_ident!("{}", spi.instance.to_uppercase());
+    let sck = format_ident!("{}", spi.sck);
+    let mosi = format_ident!("{}", spi.mosi);
+    let frequency = spi.frequency.unwrap_or(2_000_000);
+    let mode = format_ident!("_{}", spi.mode.unwrap_or(0));
+
+    quote! {
+        let display_spi = ::esp_hal::spi::master::Spi::new(
+            p.#instance,
+            ::esp_hal::spi::master::Config::default()
+                .with_frequency(::esp_hal::time::Rate::from_hz(#frequency))
+                .with_mode(::esp_hal::spi::Mode::#mode),
+        )
+        .unwrap()
+        .into_async()
+        .with_sck(p.#sck)
+        .with_mosi(p.#mosi);
+    }
+}
+
+fn get_i2c_address(config: &DisplayConfig) -> u8 {
+    match &config.protocol {
+        CommunicationProtocol::I2c(i2c) => i2c.address,
+        CommunicationProtocol::Spi(_) => panic!("SPI display driver does not have an I2C address"),
+    }
+}
+
+fn get_spi_config(config: &DisplayConfig) -> &SpiConfig {
+    match &config.protocol {
+        CommunicationProtocol::Spi(spi) => spi,
+        CommunicationProtocol::I2c(_) => {
+            panic!("driver = \"jd79660\" requires [display.protocol.spi]")
+        }
+    }
+}
+
+fn expand_display_driver_init(config: &DisplayConfig) -> TokenStream {
     match &config.driver {
+        DisplayDriver::Jd79660 => {
+            let spi = get_spi_config(config);
+            let cs = format_ident!(
+                "{}",
+                spi.cs
+                    .as_deref()
+                    .expect("[display.protocol.spi] cs is required for driver = \"jd79660\"")
+            );
+            let dc = format_ident!(
+                "{}",
+                spi.dc
+                    .as_deref()
+                    .expect("[display.protocol.spi] dc is required for driver = \"jd79660\"")
+            );
+            let rst = format_ident!(
+                "{}",
+                spi.rst
+                    .as_deref()
+                    .expect("[display.protocol.spi] rst is required for driver = \"jd79660\"")
+            );
+            let busy = format_ident!(
+                "{}",
+                spi.busy
+                    .as_deref()
+                    .expect("[display.protocol.spi] busy is required for driver = \"jd79660\"")
+            );
+            let (width, height) = jd79660_resolution(config);
+            let width = width as usize;
+            let height = height as usize;
+            let framebuffer_len = width * height / 4;
+            let rotation = match config.rotation {
+                0 => quote! { Rotate0 },
+                90 => quote! { Rotate90 },
+                180 => quote! { Rotate180 },
+                270 => quote! { Rotate270 },
+                rotation => panic!(
+                    "Unsupported display rotation '{}'. Supported: 0, 90, 180, 270",
+                    rotation
+                ),
+            };
+
+            quote! {
+                let display = ::rmk::display::drivers::weact_154::Weact154Eink::<_, _, _, _, _, #width, #height, #framebuffer_len>::new(
+                    display_spi,
+                    ::esp_hal::gpio::Output::new(
+                        p.#cs,
+                        ::esp_hal::gpio::Level::High,
+                        ::esp_hal::gpio::OutputConfig::default(),
+                    ),
+                    ::esp_hal::gpio::Output::new(
+                        p.#dc,
+                        ::esp_hal::gpio::Level::Low,
+                        ::esp_hal::gpio::OutputConfig::default(),
+                    ),
+                    ::esp_hal::gpio::Output::new(
+                        p.#rst,
+                        ::esp_hal::gpio::Level::High,
+                        ::esp_hal::gpio::OutputConfig::default(),
+                    ),
+                    ::esp_hal::gpio::Input::new(
+                        p.#busy,
+                        ::esp_hal::gpio::InputConfig::default().with_pull(::esp_hal::gpio::Pull::None),
+                    ),
+                )
+                .with_rotation(::rmk::display::drivers::weact_154::Weact154Rotation::#rotation);
+            }
+        }
         DisplayDriver::Ssd1306 => {
+            let address = get_i2c_address(config);
             let display_size = parse_ssd1306_size(&config.size);
+            let rotation = oled_rotation(config.rotation);
             quote! {
                 let display_interface = ::rmk::display::ssd1306::I2CDisplayInterface::new_custom_address(display_i2c, #address);
                 let display = ::rmk::display::ssd1306::Ssd1306Async::new(
@@ -163,7 +265,9 @@ fn expand_display_driver_init(config: &DisplayConfig, address: u8) -> TokenStrea
         | DisplayDriver::Sh1107
         | DisplayDriver::Sh1108
         | DisplayDriver::Ssd1309) => {
+            let address = get_i2c_address(config);
             let display_variant_path = parse_oled_async_variant(driver, &config.size);
+            let rotation = oled_rotation(config.rotation);
             quote! {
                 let display_interface = ::rmk::display::display_interface_i2c::I2CInterface::new(display_i2c, #address, 0x40);
                 let display: ::rmk::display::oled_async::mode::graphics::GraphicsMode<_, _> =
@@ -177,10 +281,14 @@ fn expand_display_driver_init(config: &DisplayConfig, address: u8) -> TokenStrea
 }
 
 fn expand_display_processor_init(config: &DisplayConfig) -> TokenStream {
-    let constructor = if let Some(renderer_path) = &config.renderer {
+    let renderer_path = config
+        .renderer
+        .as_deref()
+        .or_else(|| matches!(config.driver, DisplayDriver::Jd79660).then_some("Weact154Renderer"));
+    let constructor = if let Some(renderer_path) = renderer_path {
         // Allow bare names like "OledRenderer" as shorthand for "::rmk::display::OledRenderer".
         let full_path = if renderer_path.contains("::") {
-            renderer_path.clone()
+            renderer_path.to_string()
         } else {
             format!("::rmk::display::{}", renderer_path)
         };
@@ -214,6 +322,28 @@ fn expand_display_processor_init(config: &DisplayConfig) -> TokenStream {
         let mut display_processor = #constructor
             #render_interval
             #min_render_interval;
+    }
+}
+
+fn oled_rotation(rotation: u16) -> TokenStream {
+    match rotation {
+        0 => quote! { Rotate0 },
+        90 => quote! { Rotate90 },
+        180 => quote! { Rotate180 },
+        270 => quote! { Rotate270 },
+        rotation => panic!(
+            "Unsupported display rotation '{}'. Supported: 0, 90, 180, 270",
+            rotation
+        ),
+    }
+}
+
+fn jd79660_resolution(config: &DisplayConfig) -> (u32, u32) {
+    match &config.resolution {
+        Some(resolution) => {
+            parse_display_resolution(resolution).unwrap_or_else(|e| panic!("{}", e))
+        }
+        None => (200, 200),
     }
 }
 
@@ -270,4 +400,81 @@ fn parse_oled_async_variant(driver: &DisplayDriver, size: &str) -> TokenStream {
     let variant_ident = format_ident!("{}", variant_name);
 
     quote! { ::rmk::display::oled_async::displays::#module_ident::#variant_ident }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn eink_config() -> DisplayConfig {
+        DisplayConfig {
+            driver: DisplayDriver::Jd79660,
+            protocol: CommunicationProtocol::Spi(SpiConfig {
+                instance: "SPI2".into(),
+                sck: "GPIO10".into(),
+                mosi: "GPIO11".into(),
+                miso: String::new(),
+                cs: Some("GPIO12".into()),
+                cpi: None,
+                tx_dma: None,
+                rx_dma: None,
+                frequency: Some(1_000_000),
+                mode: Some(0),
+                dc: Some("GPIO13".into()),
+                rst: Some("GPIO14".into()),
+                busy: Some("GPIO15".into()),
+            }),
+            size: "1.54".into(),
+            resolution: Some("200x200".into()),
+            rotation: 90,
+            renderer: None,
+            render_interval: None,
+            min_render_interval: Some(1000),
+        }
+    }
+
+    fn compact(tokens: TokenStream) -> String {
+        tokens
+            .to_string()
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect()
+    }
+
+    #[test]
+    fn expands_eink_spi_bus_with_configured_pins_and_timing() {
+        let tokens = compact(expand_spi_init(
+            &ChipSeries::Esp32,
+            get_spi_config(&eink_config()),
+        ));
+        assert!(tokens.contains("p.SPI2"), "{tokens}");
+        assert!(tokens.contains("Rate::from_hz(1000000u32)"), "{tokens}");
+        assert!(tokens.contains("Mode::_0"), "{tokens}");
+        assert!(tokens.contains("with_sck(p.GPIO10)"), "{tokens}");
+        assert!(tokens.contains("with_mosi(p.GPIO11)"), "{tokens}");
+    }
+
+    #[test]
+    fn expands_eink_driver_resolution_rotation_and_processor() {
+        let config = eink_config();
+        let (init, _interrupts, task) = expand_display_config(&ChipSeries::Esp32, Some(&config));
+        let init = compact(init);
+        let task = compact(task.expect("e-ink display should register a processor task"));
+
+        assert!(
+            init.contains("Weact154Eink::<_,_,_,_,_,200usize,200usize,10000usize>"),
+            "{init}"
+        );
+        assert!(init.contains("p.GPIO12"), "{init}");
+        assert!(init.contains("Weact154Rotation::Rotate90"), "{init}");
+        assert!(
+            init.contains("::rmk::display::Weact154Renderer::default()"),
+            "{init}"
+        );
+        assert!(
+            init.contains("with_min_render_interval"),
+            "{init}"
+        );
+        assert!(task.contains("display_processor.run()"), "{task}");
+    }
 }
