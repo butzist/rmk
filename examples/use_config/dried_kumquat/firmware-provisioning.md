@@ -208,7 +208,7 @@ for each board with `espsecure encrypt-flash-data` at the same offsets before
 flashing; keep `flash_encryption.key` archived.
 
 RMK exposes the C6 token-gated JTAG sequence through `rmk::fido2::JtagReenable`
-and `parse_debug_token` (`rmk::fido2::security::esp32c6::Esp32c6Security`), but
+and `parse_debug_token` (`rmk::esp32c6::security::Esp32c6Security`), but
 this example does not wire a USB Serial/JTAG console task. If field debugging
 is not required, lock JTAG after verifying signed and encrypted updates on a
 spare board:
