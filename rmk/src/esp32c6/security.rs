@@ -42,6 +42,21 @@ impl<'hw> C6KeyDerivation<'hw> {
         Self { hmac, key_id }
     }
 
+    /// Create a key source from the ESP32-C6 HMAC peripheral and configured
+    /// `hmac_key_id` (`0` through `5`).
+    pub fn from_peripheral(peripheral: esp_hal::peripherals::HMAC<'hw>, key_id: u8) -> Self {
+        let key_id = match key_id {
+            0 => KeyId::Key0,
+            1 => KeyId::Key1,
+            2 => KeyId::Key2,
+            3 => KeyId::Key3,
+            4 => KeyId::Key4,
+            5 => KeyId::Key5,
+            _ => panic!("ESP32-C6 HMAC key id must be between 0 and 5"),
+        };
+        Self::new(Hmac::new(peripheral), key_id)
+    }
+
     /// HMAC-SHA256 with the eFuse key, split into up to three message parts.
     fn hmac3(&mut self, a: &[u8], b: &[u8], c: &[u8], out: &mut [u8]) -> Result<(), BackendError> {
         self.hmac.init();

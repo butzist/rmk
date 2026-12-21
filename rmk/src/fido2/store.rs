@@ -1,4 +1,4 @@
-//! Credential storage for the ESP32-C6 FIDO2 authenticator.
+//! Credential storage for the FIDO2 authenticator.
 //!
 //! Only public credential metadata is persisted. Private scalars are derived
 //! from the eFuse HMAC key and the opaque key handle, so flash disclosure alone

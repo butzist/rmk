@@ -1,10 +1,10 @@
 use proc_macro2::TokenStream;
-use quote::{format_ident, quote};
+use quote::quote;
 use rmk_config::resolved::fido2::Fido2Config;
 
 /// Expand the FIDO2 service initialization for the ESP32-C6 master firmware.
 pub(crate) fn expand_fido2_init(config: &Fido2Config) -> TokenStream {
-    let key_id = format_ident!("Key{}", config.hmac_key_id);
+    let hmac_key_id = config.hmac_key_id;
     let range = config.flash.range();
     let start = range.start;
     let end = range.end;
@@ -14,9 +14,9 @@ pub(crate) fn expand_fido2_init(config: &Fido2Config) -> TokenStream {
         let mut fido = ::rmk::fido2::FidoService::new(
             &fido_flash,
             #start..#end,
-            ::rmk::esp32c6::security::C6KeyDerivation::new(
-                ::esp_hal::hmac::Hmac::new(p.HMAC),
-                ::esp_hal::hmac::KeyId::#key_id,
+            ::rmk::esp32c6::security::C6KeyDerivation::from_peripheral(
+                p.HMAC,
+                #hmac_key_id,
             ),
             #allow_silent_auth,
         );
@@ -52,8 +52,10 @@ mod tests {
         let tokens = compact(expand_fido2_init(&config));
         assert!(tokens.contains("FidoService::new(&fido_flash"), "{tokens}");
         assert!(tokens.contains("4063232u32..4128768u32"), "{tokens}");
-        assert!(tokens.contains("::esp_hal::hmac::KeyId::Key3"), "{tokens}");
-        assert!(tokens.contains("Hmac::new(p.HMAC)"), "{tokens}");
+        assert!(
+            tokens.contains("C6KeyDerivation::from_peripheral(p.HMAC,3u8,"),
+            "{tokens}"
+        );
         assert!(tokens.ends_with(",true,);"), "{tokens}");
     }
 }
