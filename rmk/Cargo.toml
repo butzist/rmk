@@ -126,8 +126,8 @@ rm67162 = ["lcd_async"]
 st7735 = ["lcd_async"]
 st7789 = ["lcd_async"]
 st7796 = ["lcd_async"]
-## Enable the SPI WeAct 1.54" black/white/yellow/red e-paper driver and status renderer.
-eink_weact_154 = ["display", "dep:epdsi"]
+## Enable the SPI JD79660 4-color e-paper driver and status renderer.
+eink_jd79660 = ["display", "dep:epdsi"]
 
 ## Enable async matrix scanning
 async_matrix = []

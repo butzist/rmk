@@ -1696,7 +1696,7 @@ pub enum DisplayDriver {
     Sh1107,
     Sh1108,
     Ssd1309,
-    /// WeAct 1.54" quad-color e-paper panel driven by a JD79660AA.
+    /// Four-color e-paper panel driven by a JD79660AA.
     Jd79660,
 }
 

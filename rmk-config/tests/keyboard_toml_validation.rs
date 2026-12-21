@@ -842,7 +842,7 @@ fn jd79660_display_resolves_with_defaults() {
     ));
     assert_eq!(display.resolution.as_deref(), Some("200x200"));
     assert_eq!(display.rotation, 90);
-    assert_eq!(display.renderer.as_deref(), Some("Weact154Renderer"));
+    assert_eq!(display.renderer.as_deref(), Some("Eink4ColorRenderer"));
 }
 
 #[test]

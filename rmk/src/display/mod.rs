@@ -14,7 +14,7 @@
 //!
 //! - `display` — base traits and processor (requires `embedded-graphics`)
 //! - `ssd1306` — SSD1306 OLED driver support (implies `display`)
-//! - `eink_weact_154` — WeAct 1.54" JD79660 e-paper support on ESP32-C6 (implies `display`)
+//! - `eink_jd79660` — JD79660 4-color e-paper support on ESP32-C6 (implies `display`)
 //!
 //! # Example — SSD1306 with default renderer
 //!
@@ -66,8 +66,8 @@ use embedded_graphics::prelude::*;
 pub use lcd_async;
 #[cfg(feature = "oled_async")]
 pub use oled_async;
-#[cfg(feature = "eink_weact_154")]
-pub use renderers::weact_154::Weact154Renderer;
+#[cfg(feature = "eink_jd79660")]
+pub use renderers::eink_4color::Eink4ColorRenderer;
 pub use renderers::{LogoRenderer, OledRenderer};
 use rmk_macro::processor;
 #[cfg(feature = "_ble")]
@@ -209,6 +209,43 @@ pub trait DisplayRenderer<C: PixelColor> {
     /// The renderer is responsible for clearing the display if needed.
     /// After this method returns, the caller flushes the display buffer.
     async fn render<D: DrawTarget<Color = C>>(&mut self, ctx: &RenderContext, display: &mut D);
+
+    /// Minimum interval between refreshes imposed by the renderer itself.
+    ///
+    /// Defaults to no additional limit.
+    fn min_refresh_interval(&self) -> Option<Duration> {
+        None
+    }
+
+    /// Default periodic polling interval for slow-changing content.
+    ///
+    /// `None` keeps periodic polling disabled unless configured explicitly.
+    fn refresh_poll_interval(&self) -> Option<Duration> {
+        None
+    }
+
+    /// Quiet time after the last visible state change before rendering.
+    ///
+    /// Only used when [`event_key`](Self::event_key) is implemented.
+    fn debounce_interval(&self) -> Duration {
+        Duration::MIN
+    }
+
+    /// Digest of displayed state for event-driven refreshes.
+    ///
+    /// `None` preserves the default behavior of rendering on every subscribed
+    /// event. Returning `Some` lets the display processor skip events that do
+    /// not change visible content and debounce the rest.
+    fn event_key(&self, _ctx: &RenderContext) -> Option<u64> {
+        None
+    }
+
+    /// Digest used on periodic polling ticks.
+    ///
+    /// `None` preserves periodic redraw-on-every-tick behavior.
+    fn periodic_key(&self, _ctx: &RenderContext) -> Option<u64> {
+        None
+    }
 }
 
 /// Processor that renders keyboard state on a display.
@@ -239,8 +276,13 @@ where
     renderer: R,
     ctx: RenderContext,
     initialized: bool,
+    has_rendered: bool,
     last_render: Instant,
     pending_render: bool,
+    last_event_key: Option<u64>,
+    last_periodic_key: Option<u64>,
+    pending_event_key: Option<u64>,
+    debounce_deadline: Option<Instant>,
     /// Minimum time between renders (rate-limiter for event-driven renders).
     min_render_interval: Duration,
     /// Poll interval for animations. `None` disables polling (event-driven only).
@@ -269,18 +311,27 @@ where
 {
     /// Create a new display processor with a custom [`DisplayRenderer`].
     ///
-    /// Polling is disabled by default. Call
-    /// [`with_render_interval`](Self::with_render_interval) to enable it.
+    /// Polling follows the renderer's [`refresh_poll_interval`](DisplayRenderer::refresh_poll_interval)
+    /// and is disabled otherwise. Call
+    /// [`with_render_interval`](Self::with_render_interval) to override it.
     pub fn with_renderer(display: D, renderer: R) -> Self {
+        let min_render_interval =
+            Duration::from_millis(33).max(renderer.min_refresh_interval().unwrap_or(Duration::MIN));
+        let render_interval = renderer.refresh_poll_interval();
         Self {
             display,
             renderer,
             ctx: RenderContext::default(),
             initialized: false,
+            has_rendered: false,
             last_render: Instant::from_ticks(0),
             pending_render: false,
-            min_render_interval: Duration::from_millis(33),
-            render_interval: None,
+            last_event_key: None,
+            last_periodic_key: None,
+            pending_event_key: None,
+            debounce_deadline: None,
+            min_render_interval,
+            render_interval,
         }
     }
 
@@ -296,39 +347,100 @@ where
     /// Set the minimum time between event-driven renders.
     ///
     /// When events arrive faster than this interval, redraws are coalesced
-    /// and the latest state is drawn once the interval elapses. Default: 10 ms.
+    /// and the latest state is drawn once the interval elapses. A renderer's
+    /// own minimum refresh interval is always respected.
     pub fn with_min_render_interval(mut self, interval: Duration) -> Self {
-        self.min_render_interval = interval;
+        let policy = self.renderer.min_refresh_interval().unwrap_or(Duration::MIN);
+        self.min_render_interval = interval.max(policy);
         self
     }
 
     /// Periodic poll — drives animations even when no events arrive.
     async fn poll(&mut self) {
+        if let Some(key) = self.renderer.periodic_key(&self.ctx)
+            && self.has_rendered
+            && self.last_periodic_key == Some(key)
+        {
+            return;
+        }
         self.pending_render = true;
         self.render().await;
     }
 
     fn next_render_wait(&self) -> Option<Duration> {
-        if self.pending_render {
-            // A redraw was deferred by the rate limiter, so wait only for the
-            // remaining time before flushing the latest state.
-            Some(
-                self.min_render_interval
-                    .checked_sub(self.last_render.elapsed())
-                    .unwrap_or(Duration::MIN),
-            )
-        } else {
-            None
+        if !self.pending_render {
+            return None;
         }
+        let mut wait = self
+            .min_render_interval
+            .checked_sub(self.last_render.elapsed())
+            .unwrap_or(Duration::MIN);
+        if let Some(deadline) = self.debounce_deadline {
+            let debounce_wait = deadline.saturating_duration_since(Instant::now());
+            if debounce_wait > wait {
+                wait = debounce_wait;
+            }
+        }
+        Some(wait)
+    }
+
+    /// Schedule a render after the renderer's debounce interval.
+    ///
+    /// Renderers without an `event_key` keep the immediate render behavior.
+    async fn on_context_event(&mut self) {
+        let Some(key) = self.renderer.event_key(&self.ctx) else {
+            self.render().await;
+            return;
+        };
+
+        if self.has_rendered && self.last_event_key == Some(key) {
+            if self.pending_event_key.take().is_some() {
+                // The visible state reverted before the debounce elapsed;
+                // periodic-only changes wait for the next poll tick.
+                self.pending_render = false;
+                self.debounce_deadline = None;
+            }
+            return;
+        }
+
+        if self.pending_event_key == Some(key) {
+            return;
+        }
+        self.pending_event_key = Some(key);
+        self.pending_render = true;
+        self.debounce_deadline = Some(Instant::now() + self.renderer.debounce_interval());
     }
 
     /// Redraw the display if enough time has passed since the last render.
     async fn render(&mut self) {
         let now = Instant::now();
-        if now.duration_since(self.last_render) < self.min_render_interval {
+        if self.has_rendered && now.duration_since(self.last_render) < self.min_render_interval {
             // Keep the newest state dirty so the run loop can flush it later.
             self.pending_render = true;
             return;
+        }
+        if let Some(deadline) = self.debounce_deadline
+            && now < deadline
+        {
+            self.pending_render = true;
+            return;
+        }
+
+        if self.has_rendered {
+            let event_dirty = match self.renderer.event_key(&self.ctx) {
+                Some(key) => self.last_event_key != Some(key),
+                None => true,
+            };
+            let periodic_dirty = match self.renderer.periodic_key(&self.ctx) {
+                Some(key) => self.last_periodic_key != Some(key),
+                None => false,
+            };
+            if !event_dirty && !periodic_dirty {
+                self.pending_render = false;
+                self.pending_event_key = None;
+                self.debounce_deadline = None;
+                return;
+            }
         }
 
         if !self.initialized {
@@ -340,13 +452,18 @@ where
         self.ctx.key_press_latch = false;
         self.display.flush().await;
 
+        self.has_rendered = true;
+        self.last_event_key = self.renderer.event_key(&self.ctx);
+        self.last_periodic_key = self.renderer.periodic_key(&self.ctx);
         self.pending_render = false;
+        self.pending_event_key = None;
+        self.debounce_deadline = None;
         self.last_render = Instant::now();
     }
 
     async fn on_layer_change_event(&mut self, event: LayerChangeEvent) {
         self.ctx.layer = event.0;
-        self.render().await;
+        self.on_context_event().await;
     }
 
     async fn on_wpm_update_event(&mut self, event: WpmUpdateEvent) {
@@ -356,12 +473,12 @@ where
     async fn on_led_indicator_event(&mut self, event: LedIndicatorEvent) {
         self.ctx.caps_lock = event.0.caps_lock();
         self.ctx.num_lock = event.0.num_lock();
-        self.render().await;
+        self.on_context_event().await;
     }
 
     async fn on_battery_status_event(&mut self, event: BatteryStatusEvent) {
         self.ctx.battery = event;
-        self.render().await;
+        self.on_context_event().await;
     }
 
     async fn on_keyboard_event(&mut self, event: KeyboardEvent) {
@@ -369,23 +486,23 @@ where
         if event.pressed {
             self.ctx.key_press_latch = true;
         }
-        self.render().await;
+        self.on_context_event().await;
     }
 
     async fn on_modifier_event(&mut self, event: ModifierEvent) {
         self.ctx.modifiers = event.modifier;
-        self.render().await;
+        self.on_context_event().await;
     }
 
     async fn on_sleep_state_event(&mut self, event: SleepStateEvent) {
         self.ctx.sleeping = event.0;
-        self.render().await;
+        self.on_context_event().await;
     }
 
     #[cfg(feature = "_ble")]
     async fn on_connection_status_change_event(&mut self, event: ConnectionStatusChangeEvent) {
         self.ctx.connection = event.0;
-        self.render().await;
+        self.on_context_event().await;
     }
 
     #[cfg(feature = "split")]
@@ -393,13 +510,13 @@ where
         if let Some(slot) = self.ctx.peripherals_connected.get_mut(event.id) {
             *slot = event.connected;
         }
-        self.render().await;
+        self.on_context_event().await;
     }
 
     #[cfg(feature = "split")]
     async fn on_central_connected_event(&mut self, event: CentralConnectedEvent) {
         self.ctx.central_connected = event.connected;
-        self.render().await;
+        self.on_context_event().await;
     }
 
     #[cfg(feature = "split")]
@@ -407,13 +524,13 @@ where
         if let Some(slot) = self.ctx.peripheral_batteries.get_mut(event.id) {
             *slot = event.state;
         }
-        self.render().await;
+        self.on_context_event().await;
     }
 
     #[cfg(feature = "dongle")]
     async fn on_dongle_state_event(&mut self, event: DongleStateEvent) {
         self.ctx.dongle_state = event.0;
-        self.render().await;
+        self.on_context_event().await;
     }
 }
 
@@ -469,10 +586,19 @@ where
                     }
                 }
             } else {
-                // While sleeping, ignore timers and wait only for state changes.
+                // While sleeping, ignore animation ticks. A pending debounced
+                // render (for example the sleeping screen itself) still wakes
+                // the loop once its quiet period elapses.
                 let was_sleeping = self.ctx.sleeping;
-                let event = sub.next_event().await;
-                self.process(event).await;
+                if let Some(wait) = self.next_render_wait() {
+                    match select(Timer::after(wait), sub.next_event()).await {
+                        Either::First(_) => self.render().await,
+                        Either::Second(event) => self.process(event).await,
+                    }
+                } else {
+                    let event = sub.next_event().await;
+                    self.process(event).await;
+                }
 
                 if was_sleeping
                     && !self.ctx.sleeping
@@ -483,5 +609,323 @@ where
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::cell::{Cell, RefCell};
+    use core::convert::Infallible;
+    use std::rc::Rc;
+
+    use embassy_time::{Duration, MockDriver};
+    use embedded_graphics::pixelcolor::BinaryColor;
+    use rmk_types::battery::{BatteryStatus, ChargeState};
+    use rmk_types::led_indicator::LedIndicator;
+
+    use super::*;
+    use crate::event::{LayerChangeEvent, LedIndicatorEvent, SleepStateEvent};
+    use crate::test_support::test_block_on;
+
+    #[derive(Clone, Default)]
+    struct FlushCounter {
+        inits: Rc<Cell<u32>>,
+        flushes: Rc<Cell<u32>>,
+    }
+
+    struct TestDisplay {
+        counter: FlushCounter,
+    }
+
+    impl DrawTarget for TestDisplay {
+        type Color = BinaryColor;
+        type Error = Infallible;
+
+        fn draw_iter<I>(&mut self, _pixels: I) -> Result<(), Self::Error>
+        where
+            I: IntoIterator<Item = Pixel<Self::Color>>,
+        {
+            Ok(())
+        }
+    }
+
+    impl OriginDimensions for TestDisplay {
+        fn size(&self) -> Size {
+            Size::new(1, 1)
+        }
+    }
+
+    impl DisplayDriver for TestDisplay {
+        async fn init(&mut self) {
+            self.counter.inits.set(self.counter.inits.get() + 1);
+        }
+
+        async fn flush(&mut self) {
+            self.counter.flushes.set(self.counter.flushes.get() + 1);
+        }
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct Snapshot {
+        caps_lock: bool,
+        sleeping: bool,
+    }
+
+    struct PolicyRenderer {
+        renders: Rc<RefCell<Vec<Snapshot>>>,
+        min_refresh: Option<Duration>,
+        debounce: Duration,
+        poll: Option<Duration>,
+    }
+
+    impl PolicyRenderer {
+        fn new(renders: Rc<RefCell<Vec<Snapshot>>>) -> Self {
+            Self {
+                renders,
+                min_refresh: None,
+                debounce: Duration::from_secs(3),
+                poll: None,
+            }
+        }
+
+        fn status_key(ctx: &RenderContext) -> u64 {
+            let mut key = 0;
+            key |= u64::from(ctx.sleeping);
+            if !ctx.sleeping {
+                key |= u64::from(ctx.caps_lock) << 1;
+                if let BatteryStatus::Available { charge_state, level } = ctx.battery.0 {
+                    key |= 1 << 2;
+                    key |= u64::from(charge_state == ChargeState::Charging) << 3;
+                    let level = level.unwrap_or(0);
+                    key |= u64::from(level <= 20) << 4;
+                    key |= u64::from(level <= 50) << 5;
+                }
+            }
+            key
+        }
+
+        fn poll_key(ctx: &RenderContext) -> u64 {
+            let mut key = Self::status_key(ctx);
+            if !ctx.sleeping
+                && let BatteryStatus::Available { level, .. } = ctx.battery.0
+            {
+                key |= u64::from(level.unwrap_or(u8::MAX)) << 8;
+            }
+            key
+        }
+    }
+
+    impl DisplayRenderer<BinaryColor> for PolicyRenderer {
+        async fn render<D: DrawTarget<Color = BinaryColor>>(&mut self, ctx: &RenderContext, _display: &mut D) {
+            self.renders.borrow_mut().push(Snapshot {
+                caps_lock: ctx.caps_lock,
+                sleeping: ctx.sleeping,
+            });
+        }
+
+        fn min_refresh_interval(&self) -> Option<Duration> {
+            self.min_refresh
+        }
+
+        fn refresh_poll_interval(&self) -> Option<Duration> {
+            self.poll
+        }
+
+        fn debounce_interval(&self) -> Duration {
+            self.debounce
+        }
+
+        fn event_key(&self, ctx: &RenderContext) -> Option<u64> {
+            Some(Self::status_key(ctx))
+        }
+
+        fn periodic_key(&self, ctx: &RenderContext) -> Option<u64> {
+            Some(Self::poll_key(ctx))
+        }
+    }
+
+    fn available(level: u8, charging: bool) -> BatteryStatusEvent {
+        BatteryStatusEvent(BatteryStatus::Available {
+            charge_state: if charging {
+                ChargeState::Charging
+            } else {
+                ChargeState::Discharging
+            },
+            level: Some(level),
+        })
+    }
+
+    fn test_processor(
+        renderer: PolicyRenderer,
+    ) -> (
+        DisplayProcessor<TestDisplay, PolicyRenderer>,
+        FlushCounter,
+        Rc<RefCell<Vec<Snapshot>>>,
+    ) {
+        let counter = FlushCounter::default();
+        let renders = Rc::clone(&renderer.renders);
+        let display = TestDisplay {
+            counter: counter.clone(),
+        };
+        (DisplayProcessor::with_renderer(display, renderer), counter, renders)
+    }
+
+    #[test]
+    fn keyed_renderer_debounces_visible_changes_and_skips_invisible_events() {
+        let renders = Rc::new(RefCell::new(Vec::new()));
+        let (mut processor, counter, renders) = test_processor(PolicyRenderer::new(renders));
+
+        test_block_on(async {
+            processor.pending_render = true;
+            processor.render().await;
+            assert_eq!(
+                renders.borrow().as_slice(),
+                &[Snapshot {
+                    caps_lock: false,
+                    sleeping: false
+                }]
+            );
+            assert_eq!(counter.flushes.get(), 1);
+
+            processor.on_layer_change_event(LayerChangeEvent::new(2)).await;
+            assert!(!processor.pending_render);
+            assert_eq!(renders.borrow().len(), 1);
+
+            processor
+                .on_led_indicator_event(LedIndicatorEvent::new(LedIndicator::CAPS_LOCK))
+                .await;
+            assert!(processor.pending_render);
+            assert_eq!(renders.borrow().len(), 1);
+
+            MockDriver::get().advance(Duration::from_secs(1));
+            processor.render().await;
+            assert_eq!(renders.borrow().len(), 1);
+            assert!(processor.pending_render);
+
+            MockDriver::get().advance(Duration::from_secs(2));
+            processor.render().await;
+            assert_eq!(
+                renders.borrow().as_slice(),
+                &[
+                    Snapshot {
+                        caps_lock: false,
+                        sleeping: false
+                    },
+                    Snapshot {
+                        caps_lock: true,
+                        sleeping: false
+                    }
+                ]
+            );
+            assert!(!processor.pending_render);
+            assert_eq!(counter.flushes.get(), 2);
+        });
+    }
+
+    #[test]
+    fn keyed_renderer_cancels_debounced_render_when_state_reverts() {
+        let renders = Rc::new(RefCell::new(Vec::new()));
+        let (mut processor, counter, renders) = test_processor(PolicyRenderer::new(renders));
+
+        test_block_on(async {
+            processor.pending_render = true;
+            processor.render().await;
+
+            processor
+                .on_led_indicator_event(LedIndicatorEvent::new(LedIndicator::CAPS_LOCK))
+                .await;
+            assert!(processor.pending_render);
+            MockDriver::get().advance(Duration::from_secs(1));
+
+            processor
+                .on_led_indicator_event(LedIndicatorEvent::new(LedIndicator::new()))
+                .await;
+            assert!(!processor.pending_render);
+            MockDriver::get().advance(Duration::from_secs(3));
+            processor.render().await;
+
+            assert_eq!(renders.borrow().len(), 1);
+            assert_eq!(counter.flushes.get(), 1);
+        });
+    }
+
+    #[test]
+    fn periodic_poll_only_renders_changed_content() {
+        let renders = Rc::new(RefCell::new(Vec::new()));
+        let mut renderer = PolicyRenderer::new(renders);
+        renderer.poll = Some(Duration::from_secs(600));
+        let (mut processor, counter, renders) = test_processor(renderer);
+        processor.ctx.battery = available(80, false);
+
+        test_block_on(async {
+            processor.pending_render = true;
+            processor.render().await;
+
+            processor.on_battery_status_event(available(79, false)).await;
+            assert!(!processor.pending_render);
+
+            MockDriver::get().advance(Duration::from_secs(600));
+            processor.poll().await;
+            assert_eq!(renders.borrow().len(), 2);
+            assert_eq!(counter.flushes.get(), 2);
+            assert_eq!(
+                processor.last_periodic_key,
+                Some(PolicyRenderer::poll_key(&processor.ctx))
+            );
+
+            processor.poll().await;
+            assert_eq!(renders.borrow().len(), 2);
+
+            processor.ctx.battery = available(40, false);
+            MockDriver::get().advance(Duration::from_secs(600));
+            processor.poll().await;
+            assert_eq!(renders.borrow().len(), 3);
+        });
+    }
+
+    #[test]
+    fn sleeping_state_still_flushes_pending_render() {
+        let renders = Rc::new(RefCell::new(Vec::new()));
+        let (mut processor, _counter, renders) = test_processor(PolicyRenderer::new(renders));
+
+        test_block_on(async {
+            processor.pending_render = true;
+            processor.render().await;
+
+            processor.on_sleep_state_event(SleepStateEvent::new(true)).await;
+            assert!(processor.pending_render);
+            assert_eq!(processor.next_render_wait(), Some(Duration::from_secs(3)));
+
+            MockDriver::get().advance(Duration::from_secs(3));
+            processor.render().await;
+            assert_eq!(
+                renders.borrow().as_slice(),
+                &[
+                    Snapshot {
+                        caps_lock: false,
+                        sleeping: false
+                    },
+                    Snapshot {
+                        caps_lock: false,
+                        sleeping: true
+                    }
+                ]
+            );
+            assert!(!processor.pending_render);
+        });
+    }
+
+    #[test]
+    fn renderer_min_refresh_interval_cannot_be_lowered_by_config() {
+        let renders = Rc::new(RefCell::new(Vec::new()));
+        let mut renderer = PolicyRenderer::new(renders);
+        renderer.min_refresh = Some(Duration::from_secs(30));
+        let (processor, _, _) = test_processor(renderer);
+
+        assert_eq!(processor.min_render_interval, Duration::from_secs(30));
+        let processor = processor.with_min_render_interval(Duration::from_secs(1));
+        assert_eq!(processor.min_render_interval, Duration::from_secs(30));
+        let processor = processor.with_min_render_interval(Duration::from_secs(60));
+        assert_eq!(processor.min_render_interval, Duration::from_secs(60));
     }
 }
