@@ -57,6 +57,35 @@ where
         Self { derivation, store }
     }
 
+    /// Fill `out` from the persistent HMAC counter, reserving one block per chunk.
+    fn fill_random(&mut self, out: &mut [u8]) -> Result<(), BackendError> {
+        let blocks = out.len().div_ceil(DERIVED_KEY_LEN).max(1);
+        let counter = self
+            .store
+            .reserve_random_counters(blocks)
+            .map_err(|_| BackendError::Failed(String::from("failed to reserve random counter")))?;
+        let mut result = Ok(());
+        for (chunk_idx, chunk) in out.chunks_mut(DERIVED_KEY_LEN).enumerate() {
+            let counter_bytes = (counter.wrapping_add(chunk_idx as u64)).to_be_bytes();
+            let mut block = [0u8; DERIVED_KEY_LEN];
+            match self.derivation.derive(RANDOM_DOMAIN, &counter_bytes, &[], &mut block) {
+                Ok(()) => {
+                    chunk.copy_from_slice(&block[..chunk.len()]);
+                    block.zeroize();
+                }
+                Err(e) => {
+                    block.zeroize();
+                    result = Err(e);
+                    break;
+                }
+            }
+        }
+        if result.is_err() {
+            out.zeroize();
+        }
+        result
+    }
+
     /// Recreate a private scalar from an opaque key handle.
     fn signing_key(&mut self, handle: &[u8]) -> Result<SigningKey, BackendError> {
         for counter in 0u8..=u8::MAX {
@@ -81,34 +110,17 @@ where
     K: KeyDerivation,
 {
     fn random(&mut self, out: &mut [u8]) {
-        let counter = match self.store.next_random_counter() {
-            Ok(counter) => counter,
-            Err(_) => {
-                // CTAP Backend::random cannot fail. With a shared flash mutex,
-                // reaching this branch means the store is unrecoverable.
-                out.fill(0);
-                return;
-            }
-        };
-        for (chunk_idx, chunk) in out.chunks_mut(DERIVED_KEY_LEN).enumerate() {
-            let counter_bytes = (counter.wrapping_add(chunk_idx as u64)).to_be_bytes();
-            let mut block = [0u8; DERIVED_KEY_LEN];
-            if self
-                .derivation
-                .derive(RANDOM_DOMAIN, &counter_bytes, &[], &mut block)
-                .is_err()
-            {
-                chunk.fill(0);
-                continue;
-            }
-            chunk.copy_from_slice(&block[..chunk.len()]);
-            block.zeroize();
+        if self.fill_random(out).is_err() {
+            // `Backend::random` cannot return an error. Never continue with
+            // deterministic key material after a counter or HMAC failure.
+            out.zeroize();
+            panic!("FIDO2 random generation failed");
         }
     }
 
     fn create_key(&mut self, _rp_id: &str, _user_id: &[u8], _uv: UvPolicy) -> Result<NewKey, BackendError> {
         let mut handle = [0u8; ctap2::CREDENTIAL_ID_LEN];
-        Backend::random(self, &mut handle);
+        self.fill_random(&mut handle)?;
         let signing_key = self.signing_key(&handle)?;
         let public_key = PublicKey::from_sec1_bytes(signing_key.verifying_key().to_encoded_point(false).as_bytes())
             .map_err(|_| BackendError::Failed(String::from("invalid derived public key")))?;
@@ -150,6 +162,40 @@ where
         Self { derivation, store }
     }
 
+    /// Async counterpart of [`FidoBackend::fill_random`].
+    async fn fill_random(&mut self, out: &mut [u8]) -> Result<(), BackendError> {
+        let blocks = out.len().div_ceil(DERIVED_KEY_LEN).max(1);
+        let counter = self
+            .store
+            .reserve_random_counters(blocks)
+            .await
+            .map_err(|_| BackendError::Failed(String::from("failed to reserve random counter")))?;
+        let mut result = Ok(());
+        for (chunk_idx, chunk) in out.chunks_mut(DERIVED_KEY_LEN).enumerate() {
+            let counter_bytes = (counter.wrapping_add(chunk_idx as u64)).to_be_bytes();
+            let mut block = [0u8; DERIVED_KEY_LEN];
+            match self
+                .derivation
+                .derive(RANDOM_DOMAIN, &counter_bytes, &[], &mut block)
+                .await
+            {
+                Ok(()) => {
+                    chunk.copy_from_slice(&block[..chunk.len()]);
+                    block.zeroize();
+                }
+                Err(e) => {
+                    block.zeroize();
+                    result = Err(e);
+                    break;
+                }
+            }
+        }
+        if result.is_err() {
+            out.zeroize();
+        }
+        result
+    }
+
     async fn signing_key(&mut self, handle: &[u8]) -> Result<SigningKey, BackendError> {
         for counter in 0u8..=u8::MAX {
             let mut seed = [0u8; DERIVED_KEY_LEN];
@@ -174,33 +220,15 @@ where
     K: AsyncKeyDerivation,
 {
     async fn random(&mut self, out: &mut [u8]) {
-        let counter = match self.store.next_random_counter().await {
-            Ok(counter) => counter,
-            Err(_) => {
-                out.fill(0);
-                return;
-            }
-        };
-        for (chunk_idx, chunk) in out.chunks_mut(DERIVED_KEY_LEN).enumerate() {
-            let counter_bytes = (counter.wrapping_add(chunk_idx as u64)).to_be_bytes();
-            let mut block = [0u8; DERIVED_KEY_LEN];
-            if self
-                .derivation
-                .derive(RANDOM_DOMAIN, &counter_bytes, &[], &mut block)
-                .await
-                .is_err()
-            {
-                chunk.fill(0);
-                continue;
-            }
-            chunk.copy_from_slice(&block[..chunk.len()]);
-            block.zeroize();
+        if self.fill_random(out).await.is_err() {
+            out.zeroize();
+            panic!("FIDO2 random generation failed");
         }
     }
 
     async fn create_key(&mut self, _rp_id: &str, _user_id: &[u8], _uv: UvPolicy) -> Result<NewKey, BackendError> {
         let mut handle = [0u8; ctap2::CREDENTIAL_ID_LEN];
-        self.random(&mut handle).await;
+        self.fill_random(&mut handle).await?;
         let signing_key = self.signing_key(&handle).await?;
         let public_key = PublicKey::from_sec1_bytes(signing_key.verifying_key().to_encoded_point(false).as_bytes())
             .map_err(|_| BackendError::Failed(String::from("invalid derived public key")))?;

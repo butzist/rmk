@@ -55,8 +55,9 @@ use crate::storage::{FlashMutex, SharedFlash};
 
 /// CTAPHID packets from GATT writes: `(BLE profile id, 64-byte packet)`.
 pub(crate) static FIDO_REQUEST: Channel<RawMutex, (u8, [u8; 64]), 8> = Channel::new();
-/// CTAPHID packets to send as GATT notifications: `(BLE profile id, 64-byte packet)`.
-pub(crate) static FIDO_RESPONSE: Channel<RawMutex, (u8, [u8; 64]), 16> = Channel::new();
+/// Per-profile CTAPHID packets to send as GATT notifications.
+pub(crate) static FIDO_RESPONSE: [Channel<RawMutex, [u8; 64], 16>; crate::TOTAL_BLE_PROFILES] =
+    [const { Channel::new() }; crate::TOTAL_BLE_PROFILES];
 /// BLE profile ids whose CTAPHID state must be reset after disconnect.
 pub(crate) static FIDO_RESET: Channel<RawMutex, u8, 8> = Channel::new();
 
@@ -79,6 +80,16 @@ impl UserPresence for ReadyPresence {
     }
 }
 
+/// Used when no physical presence was collected for a silent assertion.
+/// Any internal presence request (for example a pinUvAuthParam probe) is denied.
+struct SilentPresence;
+
+impl UserPresence for SilentPresence {
+    fn request(&mut self, _req: &PresenceRequest) -> Result<Presence, PresenceError> {
+        Err(PresenceError::Denied)
+    }
+}
+
 fn is_silent_get_assertion(request: &Bytes) -> bool {
     let Some(payload) = request.slice(1..request.len()) else {
         return false;
@@ -90,6 +101,14 @@ fn is_silent_get_assertion(request: &Bytes) -> bool {
         return false;
     };
     if !matches!(options.get_text("up").and_then(|v| v.as_bool().ok()), Some(false)) {
+        return false;
+    }
+    if matches!(options.get_text("uv").and_then(|v| v.as_bool().ok()), Some(true)) {
+        return false;
+    }
+    // A pinUvAuthParam (especially an empty one) makes the authenticator ask
+    // for a Probe presence internally; never treat that as silent.
+    if value.get(0x06).is_some() || value.get(0x07).is_some() {
         return false;
     }
     // Match se-fido's silent-authentication policy: without an allow list the
@@ -141,17 +160,49 @@ where
 }
 
 #[cfg(feature = "esp32c6_ble")]
+fn ctaphid_config() -> ctaphid::Config {
+    let mut config = ctaphid::Config::default();
+    // This authenticator does not implement CTAPHID_MSG (CTAP1/U2F).
+    config.capabilities |= ctaphid::CAPABILITY_NMSG;
+    config
+}
+
+#[cfg(feature = "esp32c6_ble")]
 fn reset_ctaphid_server(ctaphid: &mut [ctaphid::Server], profile_id: u8) {
     if let Some(server) = ctaphid.get_mut(profile_id as usize) {
-        *server = ctaphid::Server::new(ctaphid::Config::default());
+        *server = ctaphid::Server::new(ctaphid_config());
+    }
+    if let Some(channel) = FIDO_RESPONSE.get(profile_id as usize) {
+        channel.clear();
     }
 }
 
 #[cfg(feature = "esp32c6_ble")]
-async fn send_packets(profile_id: u8, packets: Vec<[u8; 64]>) {
+async fn send_packets(profile_id: u8, packets: Vec<[u8; 64]>, ctaphid: &mut [ctaphid::Server]) -> bool {
+    let channel = &FIDO_RESPONSE[profile_id as usize];
     for packet in packets {
-        FIDO_RESPONSE.send((profile_id, packet)).await;
+        loop {
+            while let Ok(reset_profile_id) = FIDO_RESET.try_receive() {
+                reset_ctaphid_server(ctaphid, reset_profile_id);
+                if reset_profile_id == profile_id {
+                    return false;
+                }
+            }
+            if channel.try_send(packet).is_ok() {
+                break;
+            }
+            match select(channel.send(packet), FIDO_RESET.receive()).await {
+                Either::First(()) => break,
+                Either::Second(reset_profile_id) => {
+                    reset_ctaphid_server(ctaphid, reset_profile_id);
+                    if reset_profile_id == profile_id {
+                        return false;
+                    }
+                }
+            }
+        }
     }
+    true
 }
 
 #[cfg(feature = "esp32c6_ble")]
@@ -168,7 +219,9 @@ where
     P: AsyncUserPresence,
 {
     let store = AsyncFidoStore::new(store);
-    store.ensure_initialized().await;
+    if store.ensure_initialized().await.is_err() {
+        return alloc::vec![Status::Other.code()];
+    }
     let backend = AsyncFidoBackend::new(derivation, store.clone());
     AsyncAuthenticator::new(backend, store, presence, authenticator_config())
         .process(request, now_ms)
@@ -222,9 +275,8 @@ where
     F: MultiwriteNorFlash,
 {
     async fn run(&mut self) -> ! {
-        let mut ctaphid = core::array::from_fn::<_, { crate::NUM_BLE_PROFILES as usize + 1 }, _>(|_| {
-            ctaphid::Server::new(ctaphid::Config::default())
-        });
+        let mut ctaphid =
+            core::array::from_fn::<_, { crate::TOTAL_BLE_PROFILES }, _>(|_| ctaphid::Server::new(ctaphid_config()));
 
         loop {
             let (profile_id, packet) = match select(FIDO_REQUEST.receive(), FIDO_RESET.receive()).await {
@@ -244,7 +296,7 @@ where
             match action {
                 ctaphid::Action::None => {}
                 ctaphid::Action::Send(packets) | ctaphid::Action::Wink(packets) => {
-                    send_packets(profile_id, packets).await;
+                    send_packets(profile_id, packets, &mut ctaphid).await;
                 }
                 ctaphid::Action::Cancel { cid } => {
                     // A CANCEL outside the presence wait has no CTAP operation
@@ -281,7 +333,10 @@ where
                                     ctaphid::Command::Keepalive,
                                     &[ctaphid::KeepaliveStatus::UpNeeded as u8],
                                 ) {
-                                    send_packets(profile_id, packets).await;
+                                    if !send_packets(profile_id, packets, &mut ctaphid).await {
+                                        disconnected = true;
+                                        break;
+                                    }
                                 }
                             }
                             let presence_or_tick = select(Timer::after_millis(100), PRESENCE_EVENTS.receive());
@@ -305,7 +360,12 @@ where
                                             break;
                                         }
                                         ctaphid::Action::Send(packets) | ctaphid::Action::Wink(packets) => {
-                                            send_packets(report_profile_id, packets).await;
+                                            if !send_packets(report_profile_id, packets, &mut ctaphid).await
+                                                && report_profile_id == profile_id
+                                            {
+                                                disconnected = true;
+                                                break;
+                                            }
                                         }
                                         _ => {}
                                     }
@@ -328,7 +388,7 @@ where
                                 .get_mut(profile_id as usize)
                                 .and_then(|server| server.response(cid, cmd, &[Status::KeepaliveCancel.code()]).ok());
                             if let Some(packets) = response {
-                                send_packets(profile_id, packets).await;
+                                send_packets(profile_id, packets, &mut ctaphid).await;
                             }
                             continue;
                         }
@@ -338,18 +398,21 @@ where
                                 .get_mut(profile_id as usize)
                                 .and_then(|server| server.response(cid, cmd, &[Status::UserActionTimeout.code()]).ok());
                             if let Some(packets) = response {
-                                send_packets(profile_id, packets).await;
+                                send_packets(profile_id, packets, &mut ctaphid).await;
                             }
                             continue;
                         }
                         publish_event(FidoStatusEvent(FidoStatus::Working));
                     }
 
-                    let flash = SharedFlash::new(self.flash);
+                    let flash = SharedFlash::new(self.flash).await;
                     let store = FidoStore::new_uninitialized(flash, self.flash_range.clone());
                     let derivation = C6KeyDerivation::new(&mut self.hmac, self.key_id);
-                    let response =
-                        process_ctap_request_async(derivation, store, ReadyPresence, &request, packet_now_ms).await;
+                    let response = if presence_gated {
+                        process_ctap_request_async(derivation, store, ReadyPresence, &request, packet_now_ms).await
+                    } else {
+                        process_ctap_request_async(derivation, store, SilentPresence, &request, packet_now_ms).await
+                    };
                     let status = match Status::from_code(response[0]) {
                         Some(Status::Ok) => FidoStatus::Success,
                         Some(Status::KeepaliveCancel) => FidoStatus::Cancelled,
@@ -362,7 +425,9 @@ where
                         .get_mut(profile_id as usize)
                         .and_then(|server| server.response(cid, cmd, &response).ok());
                     match reply {
-                        Some(packets) => send_packets(profile_id, packets).await,
+                        Some(packets) => {
+                            send_packets(profile_id, packets, &mut ctaphid).await;
+                        }
                         None => {
                             if let Some(server) = ctaphid.get_mut(profile_id as usize) {
                                 server.abort(cid);
@@ -376,11 +441,21 @@ where
 }
 
 /// Clear FIDO state when a BLE connection ends.
-pub(crate) fn on_disconnect(_profile_id: u8) {
-    presence::reset_on_disconnect();
+pub(crate) fn on_disconnect(profile_id: u8) {
+    #[cfg(feature = "_ble")]
+    let current = profile_id == crate::state::current_profile();
+    #[cfg(not(feature = "_ble"))]
+    let current = {
+        let _ = profile_id;
+        true
+    };
+    if current {
+        presence::reset_on_disconnect();
+        FIDO_REQUEST.clear();
+    }
     #[cfg(feature = "esp32c6_ble")]
     {
-        let _ = FIDO_RESET.try_send(_profile_id);
+        let _ = FIDO_RESET.try_send(profile_id);
         publish_event(FidoStatusEvent(FidoStatus::Idle));
     }
 }

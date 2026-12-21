@@ -79,6 +79,8 @@ const GATT_WRITE_BUFFER_SIZE: usize = {
     let size = HOST_WRITE_BUFFER_SIZE;
     #[cfg(not(feature = "host"))]
     let size = 32;
+    #[cfg(feature = "fido2")]
+    let size = if size < 64 { 64 } else { size };
     #[cfg(all(feature = "dongle", feature = "custom_message"))]
     let size = {
         let custom =

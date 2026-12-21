@@ -131,8 +131,8 @@ pub struct SharedFlash<'a, F: NorFlash> {
 }
 
 impl<'a, F: NorFlash> SharedFlash<'a, F> {
-    pub fn new(inner: &'a FlashMutex<F>) -> Self {
-        let capacity = embassy_futures::block_on(inner.lock()).capacity();
+    pub async fn new(inner: &'a FlashMutex<F>) -> Self {
+        let capacity = inner.lock().await.capacity();
         Self { inner, capacity }
     }
 }

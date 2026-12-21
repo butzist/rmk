@@ -911,6 +911,11 @@ fn fido2_config_validation_rejects_unsafe_settings() {
             ESP32C6_FIDO2_TOML.replace("start_addr = 0x3e0000", "start_addr = 0x3f0000"),
             "overlaps [storage]",
         ),
+        (
+            "ambiguous-storage-start",
+            ESP32C6_FIDO2_TOML.replace("start_addr = 0x3f0000", "start_addr = 0x0"),
+            "requires an explicit [storage].start_addr",
+        ),
     ];
 
     for (name, toml, expected) in cases {

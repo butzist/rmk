@@ -163,22 +163,26 @@ impl<F: AsyncMultiwriteNorFlash> StoreInner<F> {
     }
 
     /// A blank partition has no valid cache; format it and write the counters.
-    async fn ensure_initialized(&mut self) {
+    /// Read errors are reported instead of being treated as a blank partition.
+    async fn ensure_initialized(&mut self) -> Result<(), StoreError> {
         let Self { map, buffer } = self;
-        let initialized = matches!(
-            map.fetch_item::<FidoValue>(&mut buffer[..], &FidoKey::SignCount).await,
-            Ok(Some(FidoValue::SignCount(_)))
-        );
-        if initialized {
-            return;
+        match map
+            .fetch_item::<FidoValue>(&mut buffer[..], &FidoKey::SignCount)
+            .await
+            .map_err(map_err::<F>)?
+        {
+            Some(FidoValue::SignCount(_)) => return Ok(()),
+            Some(_) => return Err(StoreError::Corrupt(String::from("unexpected FIDO sign-count value"))),
+            None => {}
         }
-        let _ = map.erase_all().await;
-        let _ = map
-            .store_item(&mut buffer[..], &FidoKey::SignCount, &FidoValue::SignCount(0))
-            .await;
-        let _ = map
-            .store_item(&mut buffer[..], &FidoKey::RandomCounter, &FidoValue::RandomCounter(0))
-            .await;
+        map.erase_all().await.map_err(map_err::<F>)?;
+        map.store_item(&mut buffer[..], &FidoKey::SignCount, &FidoValue::SignCount(0))
+            .await
+            .map_err(map_err::<F>)?;
+        map.store_item(&mut buffer[..], &FidoKey::RandomCounter, &FidoValue::RandomCounter(0))
+            .await
+            .map_err(map_err::<F>)?;
+        Ok(())
     }
 
     async fn credential(&mut self, slot: u16) -> Result<Option<Arc<Credential>>, StoreError> {
@@ -216,7 +220,7 @@ impl<'a, F: AsyncMultiwriteNorFlash + 'a> FidoStore<'a, F> {
     /// Create a store over an async flash view.
     pub fn new(flash: F, range: Range<u32>) -> Self {
         let store = Self::new_uninitialized(flash, range);
-        block_on(store.ensure_initialized());
+        let _ = block_on(store.ensure_initialized());
         store
     }
 
@@ -227,20 +231,21 @@ impl<'a, F: AsyncMultiwriteNorFlash + 'a> FidoStore<'a, F> {
         }
     }
 
-    async fn ensure_initialized(&self) {
+    async fn ensure_initialized(&self) -> Result<(), StoreError> {
         let mut inner = self.inner.borrow_mut();
-        inner.ensure_initialized().await;
+        inner.ensure_initialized().await
     }
 
-    /// Consume one value of the boot-unique random counter.
+    /// Reserve `blocks` consecutive boot-unique counter values.
     ///
-    /// The counter is persisted before it is returned, so an HMAC-derived
-    /// credential id is never reused after a reboot.
-    pub(crate) fn next_random_counter(&self) -> Result<u64, StoreError> {
-        block_on(self.next_random_counter_async())
+    /// The advanced counter is persisted before the starting value is
+    /// returned, so an HMAC-derived block is never reused after a reboot.
+    pub(crate) fn reserve_random_counters(&self, blocks: usize) -> Result<u64, StoreError> {
+        block_on(self.reserve_random_counters_async(blocks))
     }
 
-    pub(crate) async fn next_random_counter_async(&self) -> Result<u64, StoreError> {
+    pub(crate) async fn reserve_random_counters_async(&self, blocks: usize) -> Result<u64, StoreError> {
+        let blocks = blocks.max(1) as u64;
         let mut inner = self.inner.borrow_mut();
         let StoreInner { map, buffer } = &mut *inner;
         let current = match map
@@ -251,7 +256,7 @@ impl<'a, F: AsyncMultiwriteNorFlash + 'a> FidoStore<'a, F> {
             Some(FidoValue::RandomCounter(n)) => n,
             _ => 0,
         };
-        let next = current.checked_add(1).ok_or(StoreError::CounterExhausted)?;
+        let next = current.checked_add(blocks).ok_or(StoreError::CounterExhausted)?;
         map.store_item(
             &mut buffer[..],
             &FidoKey::RandomCounter,
@@ -259,7 +264,7 @@ impl<'a, F: AsyncMultiwriteNorFlash + 'a> FidoStore<'a, F> {
         )
         .await
         .map_err(map_err::<F>)?;
-        Ok(next)
+        Ok(current)
     }
 
     async fn credential_async(&self, slot: u16) -> Result<Option<Arc<Credential>>, StoreError> {
@@ -431,12 +436,12 @@ impl<'a, F: AsyncMultiwriteNorFlash + 'a> AsyncFidoStore<'a, F> {
         Self { inner }
     }
 
-    pub(crate) async fn ensure_initialized(&self) {
-        self.inner.ensure_initialized().await;
+    pub(crate) async fn ensure_initialized(&self) -> Result<(), StoreError> {
+        self.inner.ensure_initialized().await
     }
 
-    pub(crate) async fn next_random_counter(&self) -> Result<u64, StoreError> {
-        self.inner.next_random_counter_async().await
+    pub(crate) async fn reserve_random_counters(&self, blocks: usize) -> Result<u64, StoreError> {
+        self.inner.reserve_random_counters_async(blocks).await
     }
 }
 

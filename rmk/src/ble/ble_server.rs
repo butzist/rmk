@@ -180,13 +180,23 @@ pub(crate) struct DongleEventService {
 #[gatt_service(uuid = "0000fffd-0000-1000-8000-00805f9b34fb")]
 pub(crate) struct FidoGattService {
     /// Host writes 64-byte CTAPHID output reports here.
-    #[characteristic(uuid = "0000f1d0-0000-1000-8000-00805f9b34fb", write, write_without_response)]
+    #[characteristic(
+        uuid = "0000f1d0-0000-1000-8000-00805f9b34fb",
+        write,
+        write_without_response,
+        permissions(encrypted)
+    )]
     pub(crate) control_point: heapless::Vec<u8, 64>,
     /// Firmware notifies 64-byte CTAPHID input reports here.
-    #[characteristic(uuid = "0000f1da-0000-1000-8000-00805f9b34fb", notify)]
+    #[characteristic(uuid = "0000f1da-0000-1000-8000-00805f9b34fb", notify, permissions(encrypted))]
     pub(crate) status: heapless::Vec<u8, 64>,
     /// CTAPHID protocol version 1.
-    #[characteristic(uuid = "0000f1db-0000-1000-8000-00805f9b34fb", read, value = 1)]
+    #[characteristic(
+        uuid = "0000f1db-0000-1000-8000-00805f9b34fb",
+        read,
+        value = 1,
+        permissions(encrypted)
+    )]
     pub(crate) protocol_version: u8,
 }
 

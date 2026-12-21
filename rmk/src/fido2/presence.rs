@@ -11,7 +11,6 @@ use heapless::Vec;
 
 use crate::RawMutex;
 use crate::event::{KeyboardEvent, KeyboardEventSource};
-use crate::fido2::FIDO_REQUEST;
 
 /// Reserved user-action id for the FIDO2 presence combo.
 pub const FIDO2_PRESENCE_USER_ID: u8 = 31;
@@ -66,10 +65,10 @@ pub(crate) fn clear_pending() {
     while PRESENCE_EVENTS.try_receive().is_ok() {}
 }
 
-/// Ensure the request channel does not carry a request while the GATT task is gone.
+/// Clear transient presence state when the active BLE connection ends.
 pub(crate) fn reset_on_disconnect() {
     clear_pending();
-    FIDO_REQUEST.clear();
+    HELD_KEYS.lock(|slot| slot.borrow_mut().clear());
 }
 
 #[cfg(test)]

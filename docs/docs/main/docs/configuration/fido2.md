@@ -23,11 +23,11 @@ num_sectors = 16
 | `presence_keys`      | Yes      | —            | Two distinct matrix positions `[[row, col], [row, col]]`; these become the two-key user-presence combo            |
 | `allow_silent_auth`  | No       | `false`      | Allow CTAP `up=false` assertions when the request includes a non-empty allow list                                  |
 
-The positions in `presence_keys` are reserved for FIDO2 user presence on every keymap layer; their configured key actions are replaced with the user action used by the authenticator.
+The positions in `presence_keys` are reserved for FIDO2 user presence on every keymap layer; their configured key actions are replaced with the reserved action `User(31)`. Do not assign `User(31)` to any other key.
 
 ## `[fido2.flash]`
 
-The credential store uses a dedicated internal flash partition. Its range must not overlap RMK's `[storage]` range.
+The credential store uses a dedicated internal flash partition. Its range must not overlap RMK's `[storage]` range, so `[storage].start_addr` must be set explicitly (not `0`) when FIDO2 is enabled.
 
 | Field         | Required | Description                                         |
 | ------------- | -------- | --------------------------------------------------- |

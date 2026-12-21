@@ -138,7 +138,7 @@ pub(crate) fn expand_flash_init(
                         let fido_flash = ::rmk::storage::new_flash_mutex(
                             ::esp_storage::FlashStorage::new(p.FLASH)
                         );
-                        let storage_partition = ::rmk::storage::SharedFlash::new(&fido_flash);
+                        let storage_partition = ::rmk::storage::SharedFlash::new(&fido_flash).await;
                     };
                 }
                 // Dual-core chips must park the other core during flash writes to avoid

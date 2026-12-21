@@ -118,6 +118,11 @@ impl KeyboardTomlConfig {
             .ok_or_else(|| format!("{section}.flash partition exceeds the 32-bit address space"))?;
 
         let storage = storage.ok_or_else(|| format!("{section} requires [storage] to be enabled"))?;
+        if storage.start_addr == 0 {
+            return Err(format!(
+                "{section} requires an explicit [storage].start_addr so the FIDO2 flash range can be checked for overlap"
+            ));
+        }
         let storage_start = storage.start_addr as u64;
         let storage_end = storage_start + u64::from(storage.num_sectors) * u64::from(FLASH_SECTOR_SIZE);
         if u64::from(flash.start_addr) < storage_end && storage_start < u64::from(flash_end) {

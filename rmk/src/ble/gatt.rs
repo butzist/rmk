@@ -51,15 +51,13 @@ pub(super) async fn gatt_events_task(
                     Some(conn.next().await)
                 }
             };
-            match select(gatt_event, crate::fido2::FIDO_RESPONSE.receive()).await {
+            match select(gatt_event, crate::fido2::FIDO_RESPONSE[profile_id as usize].receive()).await {
                 Either::First(Some(event)) => event,
                 Either::First(None) => continue,
-                Either::Second((response_profile, packet)) => {
-                    if response_profile == profile_id {
-                        let value = heapless::Vec::from_slice(&packet).expect("64-byte CTAPHID packet");
-                        if let Err(e) = server.fido_service.status.notify(conn, &value, true).await {
-                            warn!("[fido2] failed to notify CTAPHID packet: {:?}", e);
-                        }
+                Either::Second(packet) => {
+                    let value = heapless::Vec::from_slice(&packet).expect("64-byte CTAPHID packet");
+                    if let Err(e) = server.fido_service.status.notify(conn, &value, true).await {
+                        warn!("[fido2] failed to notify CTAPHID packet: {:?}", e);
                     }
                     continue;
                 }
@@ -155,95 +153,98 @@ pub(super) async fn gatt_events_task(
                             data.len()
                         });
                         let data = &data_buf[..data_len.min(data_buf.len())];
-                        let mut control_point_write = false;
-                        let fido_control_point_write = {
-                            #[cfg(feature = "fido2")]
-                            {
-                                event.handle() == server.fido_service.control_point.handle
-                            }
-                            #[cfg(not(feature = "fido2"))]
-                            {
-                                false
-                            }
-                        };
 
-                        if event.handle() == output_keyboard.handle {
-                            if data_len == 1 {
-                                let led_indicator = LedIndicator::from_bits(data[0]);
-                                debug!("Got keyboard state: {:?}", led_indicator);
-                                hid.leds.set(led_indicator);
+                        // Unencrypted writes are rejected at the ATT layer; avoid any
+                        // state changes (queued CTAPHID requests, LED state, etc.) first.
+                        if encrypted {
+                            let mut control_point_write = false;
+                            let fido_control_point_write = {
+                                #[cfg(feature = "fido2")]
+                                {
+                                    event.handle() == server.fido_service.control_point.handle
+                                }
+                                #[cfg(not(feature = "fido2"))]
+                                {
+                                    false
+                                }
+                            };
+
+                            if event.handle() == output_keyboard.handle {
+                                if data_len == 1 {
+                                    let led_indicator = LedIndicator::from_bits(data[0]);
+                                    debug!("Got keyboard state: {:?}", led_indicator);
+                                    hid.leds.set(led_indicator);
+                                    if profile_id == crate::state::current_profile() {
+                                        LED_SIGNAL.signal(led_indicator);
+                                    }
+                                } else {
+                                    warn!("Wrong keyboard state data: {:?}", data);
+                                }
+                            } else if event.handle() == input_keyboard.cccd_handle.expect("No CCCD for input keyboard")
+                                || event.handle() == mouse.cccd_handle.expect("No CCCD for mouse report")
+                                || event.handle() == media.cccd_handle.expect("No CCCD for media report")
+                                || event.handle() == system_control.cccd_handle.expect("No CCCD for system report")
+                                || server.batteries.by_cccd(event.handle()).is_some()
+                            {
+                                cccd_updated = true;
+                            } else if event.handle() == hid_control_point.handle {
+                                control_point_write = true;
+                            } else if fido_control_point_write {
+                                #[cfg(feature = "fido2")]
                                 if profile_id == crate::state::current_profile() {
-                                    LED_SIGNAL.signal(led_indicator);
+                                    let mut packet = [0u8; 64];
+                                    let len = data.len().min(packet.len());
+                                    packet[..len].copy_from_slice(&data[..len]);
+                                    if crate::fido2::FIDO_REQUEST.try_send((profile_id, packet)).is_err() {
+                                        warn!("[fido2] CTAPHID request queue full, dropping packet");
+                                    }
+                                }
+                            } else if is_custom_message {
+                                #[cfg(all(feature = "dongle", feature = "custom_message"))]
+                                match postcard::from_bytes::<crate::custom_message::CustomMessage>(data) {
+                                    Ok(message) => match message.target {
+                                        #[cfg(feature = "split")]
+                                        crate::custom_message::CustomMessageTarget::Peripherals => {
+                                            crate::custom_message::send(message)
+                                        }
+                                        crate::custom_message::CustomMessageTarget::Central => {
+                                            crate::event::publish_event(message)
+                                        }
+                                        _ => (),
+                                    },
+                                    Err(_) => warn!("[ble] undecodable custom message dropped"),
                                 }
                             } else {
-                                warn!("Wrong keyboard state data: {:?}", data);
-                            }
-                        } else if event.handle() == input_keyboard.cccd_handle.expect("No CCCD for input keyboard")
-                            || event.handle() == mouse.cccd_handle.expect("No CCCD for mouse report")
-                            || event.handle() == media.cccd_handle.expect("No CCCD for media report")
-                            || event.handle() == system_control.cccd_handle.expect("No CCCD for system report")
-                            || server.batteries.by_cccd(event.handle()).is_some()
-                        {
-                            cccd_updated = true;
-                        } else if event.handle() == hid_control_point.handle {
-                            control_point_write = true;
-                        } else if fido_control_point_write {
-                            #[cfg(feature = "fido2")]
-                            if profile_id == crate::state::current_profile() {
-                                let mut packet = [0u8; 64];
-                                let len = data.len().min(packet.len());
-                                packet[..len].copy_from_slice(&data[..len]);
-                                if crate::fido2::FIDO_REQUEST.try_send((profile_id, packet)).is_err() {
-                                    warn!("[fido2] CTAPHID request queue full, dropping packet");
-                                }
-                            }
-                        } else if is_custom_message {
-                            #[cfg(all(feature = "dongle", feature = "custom_message"))]
-                            match postcard::from_bytes::<crate::custom_message::CustomMessage>(data) {
-                                Ok(message) => match message.target {
-                                    #[cfg(feature = "split")]
-                                    crate::custom_message::CustomMessageTarget::Peripherals => {
-                                        crate::custom_message::send(message)
-                                    }
-                                    crate::custom_message::CustomMessageTarget::Central => {
-                                        crate::event::publish_event(message)
-                                    }
-                                    _ => (),
-                                },
-                                Err(_) => warn!("[ble] undecodable custom message dropped"),
-                            }
-                        } else {
-                            #[cfg(feature = "host")]
-                            if let Some(host) = host {
-                                match host.handle_write(event.handle(), data, encrypted).await {
-                                    GattWriteResult::Handled => {}
-                                    GattWriteResult::CccdWrite => cccd_updated = true,
-                                    GattWriteResult::HidControlPoint => control_point_write = true,
-                                    GattWriteResult::Unhandled => {
-                                        debug!("Write GATT Event to Unknown: {:?}", event.handle())
+                                #[cfg(feature = "host")]
+                                if let Some(host) = host {
+                                    match host.handle_write(event.handle(), data, encrypted).await {
+                                        GattWriteResult::Handled => {}
+                                        GattWriteResult::CccdWrite => cccd_updated = true,
+                                        GattWriteResult::HidControlPoint => control_point_write = true,
+                                        GattWriteResult::Unhandled => {
+                                            debug!("Write GATT Event to Unknown: {:?}", event.handle())
+                                        }
                                     }
                                 }
+                                #[cfg(not(feature = "host"))]
+                                debug!("Write GATT Event to Unknown: {:?}", event.handle());
                             }
-                            #[cfg(not(feature = "host"))]
-                            debug!("Write GATT Event to Unknown: {:?}", event.handle());
-                        }
 
-                        if control_point_write && profile_id == crate::state::current_profile() {
-                            info!("Write GATT Event to Control Point: {:?}", event.handle());
-                            // Forward an HID Control Point write to sleep management.
-                            // HID Class spec opcodes for the HID Control Point characteristic:
-                            //   - 0: HID_CTRL_SUSPEND
-                            //   - 1: HID_CTRL_EXIT_SUSPEND
-                            if data_len == 1 {
-                                match data[0] {
-                                    0 => request_sleep(),
-                                    1 => report_activity(),
-                                    _ => {}
+                            if control_point_write && profile_id == crate::state::current_profile() {
+                                info!("Write GATT Event to Control Point: {:?}", event.handle());
+                                // Forward an HID Control Point write to sleep management.
+                                // HID Class spec opcodes for the HID Control Point characteristic:
+                                //   - 0: HID_CTRL_SUSPEND
+                                //   - 1: HID_CTRL_EXIT_SUSPEND
+                                if data_len == 1 {
+                                    match data[0] {
+                                        0 => request_sleep(),
+                                        1 => report_activity(),
+                                        _ => {}
+                                    }
                                 }
                             }
-                        }
 
-                        if encrypted {
                             None
                         } else {
                             Some(AttErrorCode::INSUFFICIENT_ENCRYPTION)

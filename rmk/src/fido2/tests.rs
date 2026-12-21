@@ -311,6 +311,53 @@ fn silent_auth_requires_opt_in_and_allow_list() {
 
     let make_credential = Bytes::copy_from_slice(&[command::MAKE_CREDENTIAL, 0xa1, 0x62, b'u', b'p', 0xf4]);
     assert!(needs_presence(&make_credential, true));
+
+    let allow_list = Out::Array(vec![Out::Map(vec![(Out::Text("id"), Out::Bytes(&[1]))])]);
+    let uv_request = request(
+        command::GET_ASSERTION,
+        &Out::Map(vec![
+            (Out::Int(0x03), allow_list.clone()),
+            (
+                Out::Int(0x05),
+                Out::Map(vec![
+                    (Out::Text("up"), Out::Bool(false)),
+                    (Out::Text("uv"), Out::Bool(true)),
+                ]),
+            ),
+        ]),
+    );
+    assert!(needs_presence(&uv_request, true));
+
+    let probe_request = request(
+        command::GET_ASSERTION,
+        &Out::Map(vec![
+            (Out::Int(0x03), allow_list),
+            (Out::Int(0x05), Out::Map(vec![(Out::Text("up"), Out::Bool(false))])),
+            (Out::Int(0x06), Out::Bytes(&[])),
+        ]),
+    );
+    assert!(needs_presence(&probe_request, true));
+
+    let mut silent_presence = SilentPresence;
+    assert_eq!(
+        silent_presence.request(&ctap2::PresenceRequest {
+            kind: ctap2::PresenceKind::Probe,
+            rp_id: None,
+            user_name: None,
+            require_uv: false,
+            key_uv_policy: None,
+        }),
+        Err(ctap2::PresenceError::Denied)
+    );
+}
+
+#[test]
+fn random_counter_reservation_advances_past_every_chunk() {
+    let flash = TestFlash::new();
+    let store = test_store(&flash);
+    let first = store.reserve_random_counters(2).expect("reserve two blocks");
+    let second = store.reserve_random_counters(1).expect("reserve next block");
+    assert_eq!(second, first + 2);
 }
 
 #[test]
@@ -333,6 +380,12 @@ fn presence_requires_two_distinct_configured_physical_keys() {
 
     // Non-physical key sources are never part of the presence combo.
     presence::note_user_key(KeyboardEvent::virtual_key(31, true));
+    assert!(presence::PRESENCE_EVENTS.try_receive().is_err());
+
+    // Disconnecting clears keys held from the previous connection.
+    presence::note_user_key(KeyboardEvent::key(3, 1, true));
+    presence::reset_on_disconnect();
+    presence::note_user_key(KeyboardEvent::key(3, 2, true));
     assert!(presence::PRESENCE_EVENTS.try_receive().is_err());
 
     presence::reset_for_test();
