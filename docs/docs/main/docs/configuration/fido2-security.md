@@ -5,8 +5,11 @@ host-side: firmware never burns eFuses or exports the root key. The generic
 security boundaries in `rmk` are traits so another platform can implement them
 later; the ESP32-C6 implementation lives in `rmk::fido2::security::esp32c6`.
 
-All eFuse operations are irreversible. Review the `espefuse` summary and
-confirmation prompt before typing `BURN`, and keep generated keys out of git.
+The host needs `espefuse`, `espsecure`, and `esptool` from Espressif tooling;
+these are not bundled by the repository dev shell (which provides `espflash`
+and `just`). All eFuse operations are irreversible. Review the `espefuse`
+summary and confirmation prompt before typing `BURN`, and keep generated keys
+out of git.
 
 ## Key blocks
 
