@@ -340,13 +340,16 @@ fn silent_auth_requires_opt_in_and_allow_list() {
 
     let mut silent_presence = SilentPresence;
     assert_eq!(
-        silent_presence.request(&ctap2::PresenceRequest {
-            kind: ctap2::PresenceKind::Probe,
-            rp_id: None,
-            user_name: None,
-            require_uv: false,
-            key_uv_policy: None,
-        }),
+        ctap2::UserPresence::request(
+            &mut silent_presence,
+            &ctap2::PresenceRequest {
+                kind: ctap2::PresenceKind::Probe,
+                rp_id: None,
+                user_name: None,
+                require_uv: false,
+                key_uv_policy: None,
+            }
+        ),
         Err(ctap2::PresenceError::Denied)
     );
 }

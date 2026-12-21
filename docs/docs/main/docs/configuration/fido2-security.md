@@ -2,8 +2,9 @@
 
 FIDO2 is currently implemented only for ESP32-C6. Security provisioning is
 host-side: firmware never burns eFuses or exports the root key. The generic
-security boundaries in `rmk` are traits so another platform can implement them
-later; the ESP32-C6 implementation lives in `rmk::fido2::security::esp32c6`.
+security boundaries in `rmk::fido2::security` are traits so another platform
+can implement them later; the ESP32-C6 implementation lives in
+`rmk::esp32c6::security` and is the only place the FIDO2 stack touches `esp-hal`.
 
 The host needs `espefuse`, `espsecure`, and `esptool` from Espressif tooling;
 these are not bundled by the repository dev shell (which provides `espflash`
@@ -123,8 +124,10 @@ firmware has no OTA update path.
 
 ## RMK security interfaces
 
-The FIDO2 runtime is generic over the following traits in
-`rmk::fido2::security`:
+The generic `FidoService` is parameterized by `K: AsyncKeyDerivation` and has no
+`esp-hal` dependency; the ESP32-C6 macro codegen injects
+`rmk::esp32c6::security::C6KeyDerivation`. The security boundaries in
+`rmk::fido2::security` are:
 
 - **`KeyDerivation` / `AsyncKeyDerivation`** — private-key access boundary:
   `derive(domain, a, b, out) -> Result<(), BackendError>`. It exposes only
@@ -132,7 +135,7 @@ The FIDO2 runtime is generic over the following traits in
   CTAP2 backend uses `KEY_DERIVATION_DOMAIN` (`rmk-fido2/p256/v1`) with the
   opaque key handle and retry counter to derive a transient P-256 scalar, and
   `RANDOM_DOMAIN` (`rmk-fido2/random/v1`) with a flash-persisted counter for
-  random bytes. `rmk::fido2::security::esp32c6::C6KeyDerivation` implements both
+  random bytes. `rmk::esp32c6::security::C6KeyDerivation` implements both
   traits with the eFuse HMAC peripheral (`HmacPurpose::ToUser`).
 - **`SecureBoot`** — `enabled() -> bool`; the ESP32-C6 implementation
   `Esp32c6Security` reads the `SECURE_BOOT_EN` eFuse bit.

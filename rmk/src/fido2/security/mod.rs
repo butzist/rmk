@@ -1,8 +1,9 @@
 //! Platform security boundaries for the FIDO2 authenticator.
 //!
 //! The CTAP2 implementation is generic over key material and platform security
-//! checks. Platform backends provide those through the traits in this module.
-//! The currently supported backend is ESP32-C6; it lives in [`esp32c6`].
+//! checks. Platform backends implement these traits without pulling
+//! platform-specific HAL dependencies into the FIDO2 module. The ESP32-C6
+//! backend lives in [`crate::esp32c6::security`].
 
 use ctap2::BackendError;
 
@@ -46,10 +47,22 @@ pub trait KeyDerivation {
     fn derive(&mut self, domain: &[u8], a: &[u8], b: &[u8], out: &mut [u8]) -> Result<(), BackendError>;
 }
 
+impl<K: KeyDerivation + ?Sized> KeyDerivation for &mut K {
+    fn derive(&mut self, domain: &[u8], a: &[u8], b: &[u8], out: &mut [u8]) -> Result<(), BackendError> {
+        (**self).derive(domain, a, b, out)
+    }
+}
+
 /// Async counterpart of [`KeyDerivation`] for firmware event loops.
 #[allow(async_fn_in_trait)]
 pub trait AsyncKeyDerivation {
     async fn derive(&mut self, domain: &[u8], a: &[u8], b: &[u8], out: &mut [u8]) -> Result<(), BackendError>;
+}
+
+impl<K: AsyncKeyDerivation + ?Sized> AsyncKeyDerivation for &mut K {
+    async fn derive(&mut self, domain: &[u8], a: &[u8], b: &[u8], out: &mut [u8]) -> Result<(), BackendError> {
+        (**self).derive(domain, a, b, out).await
+    }
 }
 
 /// Read-only Secure Boot state check.
@@ -82,9 +95,6 @@ pub trait JtagReenable {
     /// Ask the hardware to soft-disable JTAG again.
     fn disable(&mut self);
 }
-
-#[cfg(feature = "esp32c6_ble")]
-pub mod esp32c6;
 
 #[cfg(test)]
 mod tests {

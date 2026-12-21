@@ -1,8 +1,8 @@
 //! Key backend for the CTAP2 authenticator.
 //!
-//! The firmware key source is the ESP32-C6 eFuse HMAC peripheral. Keeping the
-//! HMAC calls behind [`KeyDerivation`] lets host tests exercise the same
-//! credential workflow with deterministic key material.
+//! Platform key material is supplied through [`KeyDerivation`]. Keeping HMAC
+//! calls behind this trait lets host tests and different platforms exercise
+//! the same credential workflow with their own key sources.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -231,12 +231,3 @@ where
         Ok(())
     }
 }
-
-#[cfg(feature = "esp32c6_ble")]
-use super::security::esp32c6::C6KeyDerivation;
-
-#[cfg(feature = "esp32c6_ble")]
-pub(crate) type C6Backend<'hmac, 'hw, 'flash, F> = FidoBackend<'flash, F, C6KeyDerivation<'hmac, 'hw>>;
-
-#[cfg(feature = "esp32c6_ble")]
-pub(crate) type AsyncC6Backend<'hmac, 'hw, 'flash, F> = AsyncFidoBackend<'flash, F, C6KeyDerivation<'hmac, 'hw>>;

@@ -235,7 +235,7 @@ _nrf = ["dep:embassy-nrf"]
 ## Enable hardware support for esp32c3.
 esp32c3 = ["_esp", "_no_usb"]
 ## Enable hardware support for esp32c6.
-esp32c6 = ["_esp", "_no_usb"]
+esp32c6 = ["_esp", "_no_usb", "esp-hal?/unstable"]
 ## Enable hardware support for esp32h2.
 esp32h2 = ["_esp", "_no_usb"]
 ## Enable hardware support for esp32s3.
@@ -286,8 +286,9 @@ sf32lb52x_ble = ["_ble", "embassy-crypto-rustcrypto/embassy-crypto-p256-ecdh"]
 ## Enable passkey entry support for BLE pairing
 passkey_entry = ["_ble", "rmk-types/passkey_entry"]
 
-## Enable FIDO2/WebAuthn over BLE on ESP32-C6 master firmware.
-## Requires `esp32c6_ble` and a host-provisioned eFuse HMAC key.
+## Enable generic FIDO2/WebAuthn over BLE support.
+## The ESP32-C6 backend additionally requires `esp32c6_ble` and a
+## host-provisioned eFuse HMAC key.
 fido2 = [
     "_ble",
     "storage",
@@ -295,7 +296,6 @@ fido2 = [
     "dep:ctap2",
     "dep:p256",
     "dep:zeroize",
-    "esp-hal?/unstable",
 ]
 
 ## Enable feature if you want to use trouble BLE stack

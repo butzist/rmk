@@ -2,17 +2,17 @@
 //!
 //! The chip keeps the FIDO2 root HMAC key in a read-protected eFuse key block.
 //! This module exposes key derivation, Secure Boot state, and token-gated JTAG
-//! control behind the traits in [`super`].
+//! control behind the platform-neutral traits in
+//! [`crate::fido2::security`].
 
 use alloc::string::String;
 
 use ctap2::BackendError;
-#[cfg(feature = "esp32c6_ble")]
 use embassy_time::Timer;
 use esp_hal::efuse::{self, DIS_PAD_JTAG, DIS_USB_JTAG, SECURE_BOOT_EN};
 use esp_hal::hmac::{Hmac, HmacPurpose, KeyId};
 
-use super::{AsyncKeyDerivation, JtagError, JtagReenable, KeyDerivation, SecureBoot};
+use crate::fido2::security::{AsyncKeyDerivation, JtagError, JtagReenable, KeyDerivation, SecureBoot};
 
 const HMAC_POLL_LIMIT: usize = 1024;
 
@@ -32,13 +32,13 @@ unsafe extern "C" {
 }
 
 /// ESP32-C6 eFuse HMAC key source for the FIDO2 backend.
-pub(crate) struct C6KeyDerivation<'hmac, 'hw> {
-    hmac: &'hmac mut Hmac<'hw>,
+pub struct C6KeyDerivation<'hw> {
+    hmac: Hmac<'hw>,
     key_id: KeyId,
 }
 
-impl<'hmac, 'hw> C6KeyDerivation<'hmac, 'hw> {
-    pub(crate) fn new(hmac: &'hmac mut Hmac<'hw>, key_id: KeyId) -> Self {
+impl<'hw> C6KeyDerivation<'hw> {
+    pub fn new(hmac: Hmac<'hw>, key_id: KeyId) -> Self {
         Self { hmac, key_id }
     }
 
@@ -117,13 +117,13 @@ impl<'hmac, 'hw> C6KeyDerivation<'hmac, 'hw> {
     }
 }
 
-impl KeyDerivation for C6KeyDerivation<'_, '_> {
+impl KeyDerivation for C6KeyDerivation<'_> {
     fn derive(&mut self, domain: &[u8], a: &[u8], b: &[u8], out: &mut [u8]) -> Result<(), BackendError> {
         self.hmac3(domain, a, b, out)
     }
 }
 
-impl AsyncKeyDerivation for C6KeyDerivation<'_, '_> {
+impl AsyncKeyDerivation for C6KeyDerivation<'_> {
     async fn derive(&mut self, domain: &[u8], a: &[u8], b: &[u8], out: &mut [u8]) -> Result<(), BackendError> {
         self.hmac3_async(domain, a, b, out).await
     }
@@ -150,7 +150,7 @@ impl JtagReenable for Esp32c6Security {
         efuse::read_bit(DIS_PAD_JTAG) || efuse::read_bit(DIS_USB_JTAG)
     }
 
-    fn reenable(&mut self, token: &[u8; super::DEBUG_TOKEN_LEN]) -> Result<(), JtagError> {
+    fn reenable(&mut self, token: &[u8; crate::fido2::security::DEBUG_TOKEN_LEN]) -> Result<(), JtagError> {
         if self.hard_disabled() {
             return Err(JtagError::HardDisabled);
         }

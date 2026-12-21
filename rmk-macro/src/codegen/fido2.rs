@@ -14,8 +14,10 @@ pub(crate) fn expand_fido2_init(config: &Fido2Config) -> TokenStream {
         let mut fido = ::rmk::fido2::FidoService::new(
             &fido_flash,
             #start..#end,
-            ::esp_hal::hmac::Hmac::new(p.HMAC),
-            ::esp_hal::hmac::KeyId::#key_id,
+            ::rmk::esp32c6::security::C6KeyDerivation::new(
+                ::esp_hal::hmac::Hmac::new(p.HMAC),
+                ::esp_hal::hmac::KeyId::#key_id,
+            ),
             #allow_silent_auth,
         );
     }
