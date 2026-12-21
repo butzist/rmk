@@ -1,6 +1,9 @@
-# FIDO2 key provisioning, firmware signing, and Secure Boot
+# Dried Kumquat firmware provisioning, signing, and flashing
 
-This runbook covers the Dried Kumquat hardware:
+Generic ESP32-C6 eFuse rules, key-block purposes, Secure Boot, flash
+encryption, JTAG lockout, and the RMK security traits are documented in
+[ESP32-C6 security and provisioning](../../../docs/docs/main/docs/configuration/fido2-security.md).
+This runbook is the Dried Kumquat-specific pipeline for both halves:
 
 - Left half (`central`): ESP32-C6 with the FIDO2 master key in eFuse.
 - Right half (`peripheral`): ESP32-C6 split peripheral, no FIDO2 master key.
@@ -13,10 +16,11 @@ board first. Keep generated keys offline; never commit them.
 
 ## Prerequisites
 
-Install `esptool`, `espefuse`, `espsecure`, `cargo espflash`, and `python3` (all
-are available in the repository dev shell). The commands below assume the
-left/central board is at `/dev/ttyACM0` and the right/peripheral board is at
-`/dev/ttyACM1`:
+Install `esptool`, `espefuse`, `espsecure`, `cargo espflash`, and `python3`.
+`espflash` and `just` are provided by the repository dev shell; `esptool`,
+`espefuse`, and `espsecure` must be installed separately on the provisioning
+host. The commands below assume the left/central board is at `/dev/ttyACM0` and
+the right/peripheral board is at `/dev/ttyACM1`:
 
 ```sh
 cd examples/use_config/dried_kumquat
@@ -203,9 +207,11 @@ mode (`7`) and write-protect it. In release mode, updates must be pre-encrypted
 for each board with `espsecure encrypt-flash-data` at the same offsets before
 flashing; keep `flash_encryption.key` archived.
 
-This branch does not include the old token-gated JTAG re-enable console. If
-field debugging is not required, lock JTAG after verifying signed and encrypted
-updates on a spare board:
+RMK exposes the C6 token-gated JTAG sequence through `rmk::fido2::JtagReenable`
+and `parse_debug_token` (`rmk::fido2::security::esp32c6::Esp32c6Security`), but
+this example does not wire a USB Serial/JTAG console task. If field debugging
+is not required, lock JTAG after verifying signed and encrypted updates on a
+spare board:
 
 ```sh
 espefuse --port "$LEFT_PORT" --chip esp32c6 burn-efuse DIS_PAD_JTAG 1 DIS_USB_JTAG 1 SOFT_DIS_JTAG 1
