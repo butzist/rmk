@@ -50,6 +50,7 @@ num_sectors = 16
 
 Top-level `[fido2]` is rejected on split keyboards, and `[split.peripheral.fido2]` is not supported.
 
+When the `eink_jd79660` feature is also enabled, the 4-color e-paper status renderer shows terminal FIDO2 outcomes (`FIDO OK`, `FIDO FAILED`, `FIDO TIMEOUT`, `FIDO CANCELLED`). Waiting, presence, and working transitions do not trigger e-paper refreshes; idle clears the outcome.
 
 For ESP32-C6 key provisioning, Secure Boot V2, flash encryption, JTAG lockout,
 and the `KeyDerivation`/`SecureBoot`/`JtagReenable` interfaces, see

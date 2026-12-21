@@ -13,6 +13,8 @@ use rmk_types::ble::BleState;
 use super::super::drivers::jd79660::Eink4Color;
 use crate::display::{DisplayRenderer, RenderContext};
 use crate::event::BatteryStatusEvent;
+#[cfg(feature = "fido2")]
+use crate::event::FidoStatus;
 
 const DEBOUNCE_INTERVAL: Duration = Duration::from_secs(3);
 const MIN_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
@@ -108,6 +110,12 @@ impl DisplayRenderer<Eink4Color> for Eink4ColorRenderer {
             draw_battery_section(display, 4, 68, 170, "BATTERY", central);
             separator(display, 150);
         }
+
+        #[cfg(feature = "fido2")]
+        if let Some((text, color)) = fido_terminal_status(ctx.fido_status) {
+            let y = if cfg!(feature = "split") { 174 } else { 162 };
+            small_text(display, text, 4, y, color);
+        }
     }
 
     fn min_refresh_interval(&self) -> Option<Duration> {
@@ -167,7 +175,32 @@ fn content_key(ctx: &RenderContext, include_battery_level: bool) -> u64 {
         }
     }
 
+    #[cfg(feature = "fido2")]
+    mix_u64(&mut hash, fido_visible_code(ctx.fido_status));
+
     hash
+}
+
+#[cfg(feature = "fido2")]
+fn fido_terminal_status(status: FidoStatus) -> Option<(&'static str, Eink4Color)> {
+    match status {
+        FidoStatus::Success => Some(("FIDO OK", Eink4Color::Black)),
+        FidoStatus::Failed => Some(("FIDO FAILED", Eink4Color::Red)),
+        FidoStatus::Timeout => Some(("FIDO TIMEOUT", Eink4Color::Red)),
+        FidoStatus::Cancelled => Some(("FIDO CANCELLED", Eink4Color::Red)),
+        FidoStatus::Idle | FidoStatus::WaitingForPresence | FidoStatus::Working => None,
+    }
+}
+
+#[cfg(feature = "fido2")]
+fn fido_visible_code(status: FidoStatus) -> u64 {
+    match status {
+        FidoStatus::Success => 1,
+        FidoStatus::Failed => 2,
+        FidoStatus::Timeout => 3,
+        FidoStatus::Cancelled => 4,
+        FidoStatus::Idle | FidoStatus::WaitingForPresence | FidoStatus::Working => 0,
+    }
 }
 
 fn mix_u64(hash: &mut u64, value: u64) {
@@ -692,6 +725,56 @@ mod tests {
 
         ctx.battery = available(79, true);
         assert_ne!(renderer.event_key(&ctx), Some(event_before));
+    }
+
+    #[cfg(feature = "fido2")]
+    #[test]
+    fn fido_terminal_states_render_and_idle_clears() {
+        let mut renderer = Eink4ColorRenderer;
+        let mut display = TestDisplay::default();
+        let mut ctx = RenderContext::default();
+        let y = if cfg!(feature = "split") { 174 } else { 162 };
+
+        for (status, text, color) in [
+            (FidoStatus::Success, "FIDO OK", Eink4Color::Black),
+            (FidoStatus::Failed, "FIDO FAILED", Eink4Color::Red),
+            (FidoStatus::Timeout, "FIDO TIMEOUT", Eink4Color::Red),
+            (FidoStatus::Cancelled, "FIDO CANCELLED", Eink4Color::Red),
+        ] {
+            ctx.fido_status = status;
+            block_on(renderer.render(&ctx, &mut display));
+            assert_small_text(&display, text, Point::new(4, y), color);
+        }
+
+        ctx.fido_status = FidoStatus::Idle;
+        block_on(renderer.render(&ctx, &mut display));
+        assert!(!display.any_ink(4, y, 196, y + 8));
+
+        ctx.fido_status = FidoStatus::WaitingForPresence;
+        block_on(renderer.render(&ctx, &mut display));
+        assert!(!display.any_ink(4, y, 196, y + 8));
+    }
+
+    #[cfg(feature = "fido2")]
+    #[test]
+    fn fido_content_key_tracks_only_terminal_states() {
+        let renderer = Eink4ColorRenderer;
+        let mut ctx = RenderContext::default();
+        let idle = renderer.event_key(&ctx).unwrap();
+
+        ctx.fido_status = FidoStatus::WaitingForPresence;
+        assert_eq!(renderer.event_key(&ctx), Some(idle));
+        ctx.fido_status = FidoStatus::Working;
+        assert_eq!(renderer.event_key(&ctx), Some(idle));
+
+        ctx.fido_status = FidoStatus::Success;
+        let success = renderer.event_key(&ctx).unwrap();
+        assert_ne!(success, idle);
+        ctx.fido_status = FidoStatus::Failed;
+        assert_ne!(renderer.event_key(&ctx), Some(success));
+
+        ctx.fido_status = FidoStatus::Idle;
+        assert_eq!(renderer.event_key(&ctx), Some(idle));
     }
 
     #[test]

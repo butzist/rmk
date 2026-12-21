@@ -89,6 +89,8 @@ use crate::event::{
 use crate::event::{CentralConnectedEvent, PeripheralConnectedEvent};
 #[cfg(feature = "dongle")]
 use crate::event::{DongleState, DongleStateEvent};
+#[cfg(feature = "fido2")]
+use crate::event::{FidoStatus, FidoStatusEvent};
 
 /// Snapshot of keyboard state passed to renderers on every redraw.
 ///
@@ -123,6 +125,9 @@ pub struct RenderContext {
     /// The dongle's link to its keyboard (only meaningful on a dongle).
     #[cfg(feature = "dongle")]
     pub dongle_state: DongleState,
+    /// Last visible FIDO2 status; transient in-progress states are ignored.
+    #[cfg(feature = "fido2")]
+    pub fido_status: FidoStatus,
     /// Currently active modifier keys (Shift, Ctrl, Alt, GUI).
     pub modifiers: ModifierCombination,
     /// Whether a key is currently held down.
@@ -154,6 +159,8 @@ impl Default for RenderContext {
                 crate::NUM_SPLIT_PERIPHERALS],
             #[cfg(feature = "dongle")]
             dongle_state: DongleState::default(),
+            #[cfg(feature = "fido2")]
+            fido_status: FidoStatus::Idle,
             modifiers: ModifierCombination::new(),
             key_pressed: false,
             key_press_latch: false,
@@ -266,6 +273,7 @@ pub trait DisplayRenderer<C: PixelColor> {
 #[cfg_attr(feature = "split", processor(subscribe = [PeripheralConnectedEvent, CentralConnectedEvent]))]
 #[cfg_attr(feature = "split", processor(subscribe = [PeripheralBatteryEvent]))]
 #[cfg_attr(feature = "dongle", processor(subscribe = [DongleStateEvent]))]
+#[cfg_attr(feature = "fido2", processor(subscribe = [FidoStatusEvent]))]
 #[::rmk::macros::runnable_generated]
 pub struct DisplayProcessor<D, R = LogoRenderer>
 where
@@ -532,6 +540,17 @@ where
         self.ctx.dongle_state = event.0;
         self.on_context_event().await;
     }
+
+    #[cfg(feature = "fido2")]
+    async fn on_fido_status_event(&mut self, event: FidoStatusEvent) {
+        // Slow displays only show terminal outcomes. Keep the last terminal
+        // state visible while a new operation is waiting for presence/working.
+        if matches!(event.0, FidoStatus::WaitingForPresence | FidoStatus::Working) {
+            return;
+        }
+        self.ctx.fido_status = event.0;
+        self.on_context_event().await;
+    }
 }
 
 impl<D, R> Runnable for DisplayProcessor<D, R>
@@ -624,6 +643,8 @@ mod tests {
     use rmk_types::led_indicator::LedIndicator;
 
     use super::*;
+    #[cfg(feature = "fido2")]
+    use crate::event::{FidoStatus, FidoStatusEvent};
     use crate::event::{LayerChangeEvent, LedIndicatorEvent, SleepStateEvent};
     use crate::test_support::test_block_on;
 
@@ -912,6 +933,36 @@ mod tests {
                 ]
             );
             assert!(!processor.pending_render);
+        });
+    }
+
+    #[cfg(feature = "fido2")]
+    #[test]
+    fn fido_transient_states_do_not_replace_terminal_context() {
+        let renders = Rc::new(RefCell::new(Vec::new()));
+        let (mut processor, _, _) = test_processor(PolicyRenderer::new(renders));
+
+        test_block_on(async {
+            processor.pending_render = true;
+            processor.render().await;
+
+            processor
+                .on_fido_status_event(FidoStatusEvent(FidoStatus::WaitingForPresence))
+                .await;
+            assert_eq!(processor.ctx.fido_status, FidoStatus::Idle);
+
+            processor
+                .on_fido_status_event(FidoStatusEvent(FidoStatus::Success))
+                .await;
+            assert_eq!(processor.ctx.fido_status, FidoStatus::Success);
+
+            processor
+                .on_fido_status_event(FidoStatusEvent(FidoStatus::Working))
+                .await;
+            assert_eq!(processor.ctx.fido_status, FidoStatus::Success);
+
+            processor.on_fido_status_event(FidoStatusEvent(FidoStatus::Idle)).await;
+            assert_eq!(processor.ctx.fido_status, FidoStatus::Idle);
         });
     }
 

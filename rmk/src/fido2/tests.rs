@@ -1,3 +1,6 @@
+use ctap2::authdata::{FLAG_AT, FLAG_UP};
+use ctap2::cbor::{Out, Value, decode, encode};
+use ctap2::{Bytes, CredentialStore, Status, command, der};
 use embassy_embedded_hal::adapter::BlockingAsync;
 use p256::ecdsa::VerifyingKey;
 use p256::ecdsa::signature::Verifier;
@@ -5,9 +8,6 @@ use p256::ecdsa::signature::Verifier;
 use super::*;
 use crate::event::KeyboardEvent;
 use crate::test_support::InMemoryFlash;
-use ctap2::authdata::{FLAG_AT, FLAG_UP};
-use ctap2::cbor::{Out, Value, decode, encode};
-use ctap2::{Bytes, CredentialStore, Status, command, der};
 
 const FLASH_SIZE: usize = 64 * 1024;
 type TestFlash = InMemoryFlash<FLASH_SIZE, 4096, 4>;

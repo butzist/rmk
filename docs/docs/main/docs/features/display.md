@@ -32,7 +32,7 @@ RMK ships three renderers out of the box:
 
 - **`LogoRenderer`** — displays the RMK logo. Used by default for OLED displays when you don't specify a renderer.
 - **`OledRenderer`** — full keyboard status screen: layer, WPM, modifier indicators, Caps/Num Lock, battery level, BLE status, and split keyboard connection state. Layout adapts automatically between landscape and portrait orientations. Uses `BinaryColor`.
-- **`Eink4ColorRenderer`** — slow-refresh status screen for 4-color e-paper panels, laid out for 200x200. Used by default for `jd79660`. Shows stable BLE/split connection state, Caps/Num lock, battery percentage and charging state, and a sleeping screen. Visible changes are debounced for 3 s, refreshes are limited to at least 30 s apart, and battery percentage polling runs every 10 minutes. Uses `rmk::display::drivers::jd79660::Eink4Color` (black, white, yellow, red).
+- **`Eink4ColorRenderer`** — slow-refresh status screen for 4-color e-paper panels, laid out for 200x200. Used by default for `jd79660`. Shows stable BLE/split connection state, Caps/Num lock, battery percentage and charging state, and a sleeping screen. With the `fido2` feature it also shows terminal FIDO2 outcomes (`FIDO OK`, `FIDO FAILED`, `FIDO TIMEOUT`, `FIDO CANCELLED`); waiting, presence, and working transitions do not trigger refreshes, while idle clears the outcome. Visible changes are debounced for 3 s, refreshes are limited to at least 30 s apart, and battery percentage polling runs every 10 minutes. Uses `rmk::display::drivers::jd79660::Eink4Color` (black, white, yellow, red).
 
 Color LCDs (`lcd_async`) use the `Rgb565` color type, so they need a [custom renderer](#custom-renderers).
 
