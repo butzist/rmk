@@ -65,6 +65,28 @@ pub(crate) fn parse_split_peripheral_mod(
         .expect("failed to resolve split-side dfu config");
     hardware.dfu = dfu;
 
+    let peripheral_display = match &hardware.board {
+        BoardConfig::Split(split) => split
+            .peripheral
+            .get(id)
+            .and_then(|peripheral| peripheral.display.as_ref()),
+        _ => None,
+    };
+    if peripheral_display.is_some() && !is_feature_enabled(&rmk_features, "display") {
+        panic!(
+            "[[split.peripheral]] display in keyboard.toml requires the \"display\" Cargo feature for rmk"
+        );
+    }
+    if peripheral_display.is_some_and(|display| {
+        matches!(
+            display.driver,
+            rmk_config::resolved::hardware::DisplayDriver::Jd79660
+        )
+    }) && !is_feature_enabled(&rmk_features, "eink_weact_154")
+    {
+        panic!("driver = \"jd79660\" requires the \"eink_weact_154\" Cargo feature for rmk");
+    }
+
     let (main_function, display_interrupt) =
         expand_split_peripheral(id, &identity, &hardware, item_mod, &rmk_features);
 
