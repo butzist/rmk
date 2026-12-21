@@ -22,9 +22,9 @@ There is also a per-chip feature flag for each supported chip (for example `sh11
 | SH1107   | 64x128, 128x128                             |
 | SH1108   | 64x160, 96x160, 128x160, 160x160            |
 | SSD1309  | 128x64                                      |
-| JD79660  | 200x200 by default; other widths must be multiples of four |
+| JD79660  | 200x200 by default; any width that is a positive multiple of four and any positive height |
 
-All OLED drivers support 0, 90, 180 and 270 degree rotation. LCD resolutions are set via the `W`/`H` parameters of `LcdAsyncDisplay`. The JD79660 driver also supports those rotations and uses the `resolution` field in `keyboard.toml`.
+All OLED drivers support 0, 90, 180 and 270 degree rotation. LCD resolutions are set via the `W`/`H` parameters of `LcdAsyncDisplay`. The JD79660 driver also supports those rotations and uses the `resolution` field in `keyboard.toml`. The `resolution` must match the physical panel; the built-in status renderer is laid out for the WeAct 1.54" 200x200 panel, so use a custom renderer for other resolutions.
 
 ## Built-in Renderers
 
@@ -32,7 +32,7 @@ RMK ships three renderers out of the box:
 
 - **`LogoRenderer`** — displays the RMK logo. Used by default for OLED displays when you don't specify a renderer.
 - **`OledRenderer`** — full keyboard status screen: layer, WPM, modifier indicators, Caps/Num Lock, battery level, BLE status, and split keyboard connection state. Layout adapts automatically between landscape and portrait orientations. Uses `BinaryColor`.
-- **`Weact154Renderer`** — status screen for the WeAct 1.54" quad-color e-paper panel. Used by default for `jd79660`. Uses `Weact154Color` (black, white, yellow, red).
+- **`Weact154Renderer`** — status screen for the WeAct 1.54" quad-color e-paper panel, laid out for its 200x200 resolution. Used by default for `jd79660`. Uses `rmk::display::drivers::weact_154::Weact154Color` (black, white, yellow, red).
 
 Color LCDs (`lcd_async`) use the `Rgb565` color type, so they need a [custom renderer](#custom-renderers).
 
@@ -112,7 +112,7 @@ use rmk::display::drivers::weact_154::{Weact154Eink, Weact154Rotation};
 use rmk::display::{DisplayProcessor, Weact154Renderer};
 
 // `spi` is an async SPI bus; cs/dc/rst/busy are ESP32-C6 GPIO pins.
-let display = Weact154Eink::<_, _, _, _, 200, 200, 10_000>::new(spi, cs, dc, rst, busy)
+let display = Weact154Eink::<_, _, _, _, _, 200, 200, 10_000>::new(spi, cs, dc, rst, busy)
     .with_rotation(Weact154Rotation::Rotate90);
 
 let mut eink = DisplayProcessor::with_renderer(display, Weact154Renderer::default());

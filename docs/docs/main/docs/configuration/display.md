@@ -12,7 +12,7 @@ Configures the display for non-split keyboards. For split keyboards, use `[split
 | --------------------- | -------- | -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `driver`              | Yes      | —                                            | Display driver: `ssd1306`, `sh1106`, `sh1107`, `sh1108`, `ssd1309`, or `jd79660`                                                                         |
 | `size`                | Yes      | —                                            | Display size. OLED drivers accept the `WIDTHxHEIGHT` values below; `jd79660` accepts `1.54` or its pixel resolution                                     |
-| `resolution`          | No       | —                                            | Pixel resolution as `WIDTHxHEIGHT`. Defaults to `200x200` for `jd79660`; unused by OLED drivers                                                         |
+| `resolution`          | No       | —                                            | Pixel resolution as `WIDTHxHEIGHT`, matching the physical panel. Defaults to `200x200` for `jd79660`; unused by OLED drivers                              |
 | `rotation`            | No       | `0`                                          | Display rotation in degrees: `0`, `90`, `180`, or `270`                                                                                                  |
 | `renderer`            | No       | OLED: `"LogoRenderer"`; JD79660: `"Weact154Renderer"` | Renderer to use. Built-in: `"OledRenderer"`, `"LogoRenderer"`, `"Weact154Renderer"`. Custom: full Rust path; the type must implement `Default`   |
 | `render_interval`     | No       | —                                            | Poll interval in ms for periodic redraws (animations). Omit for event-driven only                                                                        |
@@ -25,7 +25,7 @@ Supported `size` values per driver:
 - `sh1107`: `64x128`, `128x128`
 - `sh1108`: `64x160`, `96x160`, `128x160`, `160x160`
 - `ssd1309`: `128x64`
-- `jd79660`: `1.54` or `WIDTHxHEIGHT`; the default panel is `200x200`
+- `jd79660`: `1.54` or `WIDTHxHEIGHT`; the default panel is `200x200`. The driver supports any positive width that is a multiple of four and any positive height, but the built-in renderer is laid out for `200x200`.
 
 ### `[display.protocol.i2c]`
 
@@ -45,7 +45,7 @@ Supported `size` values per driver:
 | `mosi`     | Yes      | —           | MOSI pin                                                          |
 | `miso`     | Yes      | —           | MISO pin; use `""` when the display does not use it               |
 | `cs`       | Yes      | —           | Chip-select pin; required by `jd79660`                            |
-| `frequency`| No       | `2000000`   | Bus frequency in Hz                                               |
+| `frequency`| No       | `2000000`   | Bus frequency in Hz, from `78125` through `80000000` on ESP32-C6   |
 | `mode`     | No       | `0`         | SPI mode number: `0`, `1`, `2`, or `3`                            |
 | `dc`       | Yes      | —           | Data/command pin; required by `jd79660`                           |
 | `rst`      | Yes      | —           | Reset pin; required by `jd79660`                                  |

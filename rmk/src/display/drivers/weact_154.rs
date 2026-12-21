@@ -16,8 +16,7 @@ use embedded_hal_async::delay::DelayNs;
 use embedded_hal_async::digital::Wait;
 use embedded_hal_async::spi::{ErrorType, SpiBus as AsyncSpiBus, SpiDevice};
 use epdsi::controllers::Jd79660Controller;
-use epdsi::panels::GDEM0154F51H;
-use epdsi::{ColorChannel, EpdBuilder, EpdDriver, SpiBusWrapper};
+use epdsi::{ColorChannel, ColorMode, EpdBuilder, EpdDriver, EpdPanel, SpiBusWrapper};
 
 use super::super::DisplayDriver;
 
@@ -92,14 +91,22 @@ pub enum Weact154Rotation {
 const INIT_TIMEOUT: embassy_time::Duration = embassy_time::Duration::from_secs(10);
 const REFRESH_TIMEOUT: embassy_time::Duration = embassy_time::Duration::from_secs(35);
 
-type PanelDriver<SPI, CS, DC, RST, BUSY> =
-    EpdDriver<SpiBusWrapper<CsSpi<SPI, CS>, DC, RST, BUSY>, Jd79660Controller, GDEM0154F51H>;
+/// Static panel geometry for a JD79660AA quad-color panel.
+struct Weact154Panel<const W: usize, const H: usize>;
+
+impl<const W: usize, const H: usize> EpdPanel for Weact154Panel<W, H> {
+    const WIDTH: u32 = W as u32;
+    const HEIGHT: u32 = H as u32;
+    const COLOR_MODE: ColorMode = ColorMode::QuadColor;
+}
+
+type PanelDriver<SPI, CS, DC, RST, BUSY, const W: usize, const H: usize> =
+    EpdDriver<SpiBusWrapper<CsSpi<SPI, CS>, DC, RST, BUSY>, Jd79660Controller, Weact154Panel<W, H>>;
 
 /// WeAct 1.54" e-paper driver using an async SPI bus and discrete control pins.
 ///
 /// `SPI` must implement [`embedded_hal_async::spi::SpiBus`] with `u8` words.
-/// The chip-select pin is owned by this driver, so the SPI bus can be shared
-/// with other devices when a bus manager is used.
+/// This driver takes ownership of the SPI bus and its chip-select pin.
 pub struct Weact154Eink<
     SPI,
     CS,
@@ -110,7 +117,7 @@ pub struct Weact154Eink<
     const H: usize = HEIGHT,
     const LEN: usize = FRAMEBUFFER_LEN,
 > {
-    epd: PanelDriver<SPI, CS, DC, RST, BUSY>,
+    epd: PanelDriver<SPI, CS, DC, RST, BUSY, W, H>,
     frame: [u8; LEN],
     rotation: Weact154Rotation,
 }
@@ -132,12 +139,16 @@ impl<SPI, CS, DC, RST, BUSY, const W: usize, const H: usize, const LEN: usize>
     }
 
     fn physical_point(&self, x: i32, y: i32) -> (i32, i32) {
-        match self.rotation {
-            Weact154Rotation::Rotate0 => (x, y),
-            Weact154Rotation::Rotate90 => (H as i32 - 1 - y, x),
-            Weact154Rotation::Rotate180 => (W as i32 - 1 - x, H as i32 - 1 - y),
-            Weact154Rotation::Rotate270 => (y, W as i32 - 1 - x),
-        }
+        physical_point(self.rotation, W, H, x, y)
+    }
+}
+
+fn physical_point(rotation: Weact154Rotation, width: usize, height: usize, x: i32, y: i32) -> (i32, i32) {
+    match rotation {
+        Weact154Rotation::Rotate0 => (x, y),
+        Weact154Rotation::Rotate90 => (width as i32 - 1 - y, x),
+        Weact154Rotation::Rotate180 => (width as i32 - 1 - x, height as i32 - 1 - y),
+        Weact154Rotation::Rotate270 => (y, height as i32 - 1 - x),
     }
 }
 
@@ -152,17 +163,19 @@ where
 {
     /// Wrap an SPI bus and the panel's control pins for a `W` x `H` panel.
     ///
-    /// `W` must be a multiple of four: the controller packs four 2-bpp pixels
-    /// into each framebuffer byte. `LEN` must be at least `W * H / 4`.
+    /// `W` must be a positive multiple of four: the controller packs four
+    /// 2-bpp pixels into each framebuffer byte. `LEN` must be at least
+    /// `W * H / 4`.
     pub fn new(spi: SPI, cs: CS, dc: DC, rst: RST, busy: BUSY) -> Self {
         const {
+            assert!(W > 0, "e-paper width must be positive");
             assert!(W.is_multiple_of(4), "e-paper width must be a multiple of four pixels");
             assert!(H > 0, "e-paper height must be positive");
             assert!(LEN >= W * H / 4, "framebuffer is too small for the panel");
         }
         let bus = SpiBusWrapper::new(CsSpi::new(spi, cs), dc, rst, busy);
         let controller = Jd79660Controller::new(W as u32, H as u32);
-        let epd = EpdBuilder::<_, GDEM0154F51H>::new(controller).build(bus);
+        let epd = EpdBuilder::<_, Weact154Panel<W, H>>::new(controller).build(bus);
         Self {
             epd,
             frame: [WHITE_BYTE; LEN],
@@ -213,25 +226,39 @@ where
 {
     async fn init(&mut self) {
         let mut delay = EmbassyDelay;
-        embassy_time::with_timeout(INIT_TIMEOUT, self.epd.init(&mut delay))
-            .await
-            .ok();
+        if !matches!(
+            embassy_time::with_timeout(INIT_TIMEOUT, self.epd.init(&mut delay)).await,
+            Ok(Ok(()))
+        ) {
+            warn!("[display] JD79660 init failed or timed out");
+        }
     }
 
     async fn flush(&mut self) {
         let mut delay = EmbassyDelay;
         let epd = &mut self.epd;
-        let frame = &self.frame;
+        let frame = &self.frame[..W * H / 4];
         // The panel is put into deep sleep after every refresh, so each flush
         // starts with the controller's reset and init sequence.
-        embassy_time::with_timeout(REFRESH_TIMEOUT, async {
+        let result = embassy_time::with_timeout(REFRESH_TIMEOUT, async {
             epd.init(&mut delay).await?;
-            epd.write_frame(ColorChannel::BlackWhite, frame).await?;
-            epd.refresh(&mut delay).await?;
-            epd.sleep(&mut delay).await
+            match epd.write_frame(ColorChannel::BlackWhite, frame).await {
+                Ok(()) => {
+                    let refresh = epd.refresh(&mut delay).await;
+                    let sleep = epd.sleep(&mut delay).await;
+                    refresh?;
+                    sleep
+                }
+                Err(error) => {
+                    let _ = epd.sleep(&mut delay).await;
+                    Err(error)
+                }
+            }
         })
-        .await
-        .ok();
+        .await;
+        if !matches!(result, Ok(Ok(()))) {
+            warn!("[display] JD79660 refresh failed or timed out");
+        }
     }
 }
 
@@ -346,6 +373,32 @@ mod tests {
 
         set_pixel(&mut buffer, WIDTH, 199, 199, Weact154Color::Black);
         assert_eq!(buffer[FRAMEBUFFER_LEN - 1], 0b11_11_11_00);
+    }
+
+    #[test]
+    fn rotation_maps_non_square_logical_points_inside_physical_panel() {
+        let width = 200;
+        let height = 100;
+        assert_eq!(
+            physical_point(Weact154Rotation::Rotate90, width, height, 0, 0),
+            (199, 0)
+        );
+        assert_eq!(
+            physical_point(Weact154Rotation::Rotate90, width, height, 99, 199),
+            (0, 99)
+        );
+        assert_eq!(
+            physical_point(Weact154Rotation::Rotate270, width, height, 0, 0),
+            (0, 99)
+        );
+        assert_eq!(
+            physical_point(Weact154Rotation::Rotate270, width, height, 99, 199),
+            (199, 0)
+        );
+        assert_eq!(
+            physical_point(Weact154Rotation::Rotate180, width, height, 0, 0),
+            (199, 99)
+        );
     }
 
     #[test]

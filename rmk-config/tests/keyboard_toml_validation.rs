@@ -733,17 +733,62 @@ fn jd79660_display_resolves_with_defaults() {
 fn jd79660_display_requires_esp32c6_and_control_pins() {
     let valid = jd79660_display();
     let cases = [
-        ("wrong-chip", valid.to_string(), "requires chip = \"esp32c6\""),
         ("missing-dc", valid.replace("dc = \"GPIO13\"\n", ""), "dc is required"),
+        ("missing-cs", valid.replace("cs = \"GPIO12\"\n", ""), "cs is required"),
+        (
+            "missing-rst",
+            valid.replace("rst = \"GPIO14\"\n", ""),
+            "rst is required",
+        ),
+        (
+            "missing-busy",
+            valid.replace("busy = \"GPIO15\"\n", ""),
+            "busy is required",
+        ),
+        (
+            "empty-sck",
+            valid.replace("sck = \"GPIO10\"", "sck = \"\""),
+            "sck is required",
+        ),
+        (
+            "invalid-mosi",
+            valid.replace("mosi = \"GPIO11\"", "mosi = \"11GPIO\""),
+            "valid pin/peripheral identifier",
+        ),
         (
             "bad-mode",
             valid.replace("mode = 0", "mode = 4"),
             "mode must be 0, 1, 2, or 3",
         ),
         (
+            "bad-rotation",
+            valid.replace("rotation = 90", "rotation = 45"),
+            "rotation must be 0, 90, 180, or 270",
+        ),
+        (
+            "zero-frequency",
+            valid.replace("frequency = 2_000_000", "frequency = 0"),
+            "frequency must be greater than zero",
+        ),
+        (
+            "low-frequency",
+            valid.replace("frequency = 2_000_000", "frequency = 1_000"),
+            "frequency must be between",
+        ),
+        (
+            "high-frequency",
+            valid.replace("frequency = 2_000_000", "frequency = 100_000_000"),
+            "frequency must be between",
+        ),
+        (
             "bad-resolution",
             valid.replace("size = \"1.54\"", "size = \"1.54\"\nresolution = \"198x200\""),
             "width must be a positive multiple of four",
+        ),
+        (
+            "mismatched-size",
+            valid.replace("size = \"1.54\"", "size = \"200x100\"\nresolution = \"200x200\""),
+            "does not match resolution",
         ),
     ];
 
@@ -757,10 +802,6 @@ fn jd79660_display_requires_esp32c6_and_control_pins() {
         });
         std::fs::remove_file(path).ok();
 
-        if name == "wrong-chip" {
-            // This case is already covered by using the rp2040 config below.
-            continue;
-        }
         let error = match result {
             Ok(Err(error)) => error,
             Ok(Ok(())) => panic!("{name} should have failed validation"),
@@ -781,6 +822,77 @@ fn jd79660_display_requires_esp32c6_and_control_pins() {
         Err(payload) => panic_message(payload),
     };
     assert!(error.contains("requires chip = \"esp32c6\""), "{error}");
+}
+
+#[test]
+fn jd79660_display_accepts_non_square_resolution() {
+    let toml = MINIMAL_KEYBOARD_TOML.replace("chip = \"rp2040\"", "chip = \"esp32c6\"")
+        + &jd79660_display().replace("size = \"1.54\"", "size = \"1.54\"\nresolution = \"200x100\"");
+    let path = write_temp_keyboard_toml("jd79660-non-square", &toml);
+    let config = KeyboardTomlConfig::new_from_toml_path(&path);
+    let hardware = config.hardware().unwrap();
+    std::fs::remove_file(path).ok();
+    assert_eq!(hardware.display.unwrap().resolution.as_deref(), Some("200x100"));
+}
+
+#[test]
+fn jd79660_split_peripheral_uses_peripheral_section_in_errors() {
+    let toml = r#"
+[keyboard]
+name = "RMK Split Test"
+vendor_id = 0x4c4b
+product_id = 0x4643
+chip = "esp32c6"
+
+[layout]
+rows = 2
+cols = 2
+
+[split]
+connection = "ble"
+
+[split.central]
+rows = 1
+cols = 2
+row_offset = 0
+col_offset = 0
+[split.central.matrix]
+matrix_type = "normal"
+row_pins = ["GPIO6"]
+col_pins = ["GPIO3", "GPIO4"]
+
+[[split.peripheral]]
+rows = 1
+cols = 2
+row_offset = 1
+col_offset = 0
+[split.peripheral.matrix]
+matrix_type = "normal"
+row_pins = ["GPIO7"]
+col_pins = ["GPIO8", "GPIO9"]
+[split.peripheral.display]
+driver = "jd79660"
+size = "1.54"
+[split.peripheral.display.protocol.spi]
+instance = "SPI2"
+sck = "GPIO10"
+mosi = "GPIO11"
+miso = ""
+cs = "GPIO12"
+dc = "GPIO13"
+rst = "GPIO14"
+busy = ""
+"#;
+    let path = write_temp_keyboard_toml("jd79660-split-peripheral", toml);
+    let config = KeyboardTomlConfig::new_from_toml_path(&path);
+    let error = match config.hardware() {
+        Ok(_) => panic!("split peripheral display should have failed validation"),
+        Err(error) => error,
+    };
+    std::fs::remove_file(path).ok();
+    assert!(error.contains("[split.peripheral[0].display"), "{error}");
+    assert!(error.contains("[split.peripheral[0].display.protocol.spi]"), "{error}");
+    assert!(error.contains("busy is required"), "{error}");
 }
 
 #[test]

@@ -15,6 +15,17 @@ pub use crate::{
     SplitBoardConfig, SplitConfig, parse_display_resolution,
 };
 
+/// ESP32-C6 SPI clock source PLL_F80M and the hardware divider range.
+const ESP32C6_SPI_SOURCE_HZ: u32 = 80_000_000;
+const ESP32C6_SPI_MIN_HZ: u32 = ESP32C6_SPI_SOURCE_HZ / (16 * 64);
+const ESP32C6_SPI_MAX_HZ: u32 = ESP32C6_SPI_SOURCE_HZ;
+
+fn valid_identifier(value: &str) -> bool {
+    let mut chars = value.chars();
+    chars.next().is_some_and(|c| c == '_' || c.is_ascii_alphabetic())
+        && chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
+}
+
 /// Resolved storage hardware config
 pub struct Storage {
     pub start_addr: usize,
@@ -137,15 +148,16 @@ impl crate::KeyboardTomlConfig {
         });
         let dfu = self.split_side_dfu(None)?;
         let light = self.light.clone().unwrap_or_default();
-        let display = match &board {
-            BoardConfig::UniBody(_) => self.display.as_ref(),
-            BoardConfig::Split(split) => split.central.display.as_ref(),
+        let (display_input, display_section) = match &board {
+            BoardConfig::UniBody(_) => (self.display.as_ref(), "[display]"),
+            BoardConfig::Split(split) => (split.central.display.as_ref(), "[split.central.display]"),
         };
-        let display = self.resolve_display(display, &chip)?;
+        let display = self.resolve_display(display_input, &chip, display_section)?;
         if let BoardConfig::Split(split) = &mut board {
             split.central.display = display.clone();
-            for peripheral in &mut split.peripheral {
-                peripheral.display = self.resolve_display(peripheral.display.as_ref(), &chip)?;
+            for (id, peripheral) in split.peripheral.iter_mut().enumerate() {
+                let section = format!("[split.peripheral[{id}].display]");
+                peripheral.display = self.resolve_display(peripheral.display.as_ref(), &chip, &section)?;
             }
         }
         let output = self.get_output_config()?;
@@ -177,13 +189,15 @@ impl crate::KeyboardTomlConfig {
         &self,
         display: Option<&DisplayConfig>,
         chip: &ChipModel,
+        section: &str,
     ) -> Result<Option<DisplayConfig>, String> {
         let Some(display) = display else {
             return Ok(None);
         };
+        let protocol_section = format!("{}.protocol.spi]", section.trim_end_matches(']'));
         if !matches!(display.rotation, 0 | 90 | 180 | 270) {
             return Err(format!(
-                "[display] rotation must be 0, 90, 180, or 270, got {}",
+                "{section} rotation must be 0, 90, 180, or 270, got {}",
                 display.rotation
             ));
         }
@@ -192,45 +206,66 @@ impl crate::KeyboardTomlConfig {
         match (&display.driver, &display.protocol) {
             (DisplayDriver::Jd79660, CommunicationProtocol::Spi(spi)) => {
                 if chip.series != ChipSeries::Esp32 || !chip.chip.eq_ignore_ascii_case("esp32c6") {
-                    return Err("[display] driver = \"jd79660\" requires chip = \"esp32c6\"".into());
+                    return Err(format!("{section} driver = \"jd79660\" requires chip = \"esp32c6\""));
                 }
-                for (field, pin) in [
+                for (field, value) in [
+                    ("instance", Some(spi.instance.as_str())),
+                    ("sck", Some(spi.sck.as_str())),
+                    ("mosi", Some(spi.mosi.as_str())),
                     ("cs", spi.cs.as_deref()),
                     ("dc", spi.dc.as_deref()),
                     ("rst", spi.rst.as_deref()),
                     ("busy", spi.busy.as_deref()),
                 ] {
-                    if pin.is_none_or(|pin| pin.is_empty()) {
+                    let Some(value) = value.filter(|value| !value.is_empty()) else {
                         return Err(format!(
-                            "[display.protocol.spi] {field} is required for driver = \"jd79660\""
+                            "{protocol_section} {field} is required for driver = \"jd79660\""
+                        ));
+                    };
+                    if !valid_identifier(value) {
+                        return Err(format!(
+                            "{protocol_section} {field} must be a valid pin/peripheral identifier, got '{value}'"
                         ));
                     }
                 }
-                if spi.frequency.is_some_and(|frequency| frequency == 0) {
-                    return Err("[display.protocol.spi] frequency must be greater than zero".into());
+                if let Some(frequency) = spi.frequency {
+                    if frequency == 0 {
+                        return Err(format!("{protocol_section} frequency must be greater than zero"));
+                    }
+                    if !(ESP32C6_SPI_MIN_HZ..=ESP32C6_SPI_MAX_HZ).contains(&frequency) {
+                        return Err(format!(
+                            "{protocol_section} frequency must be between {ESP32C6_SPI_MIN_HZ} and {ESP32C6_SPI_MAX_HZ} Hz, got {frequency}"
+                        ));
+                    }
                 }
                 if spi.mode.is_some_and(|mode| mode > 3) {
-                    return Err("[display.protocol.spi] mode must be 0, 1, 2, or 3".into());
+                    return Err(format!("{protocol_section} mode must be 0, 1, 2, or 3"));
                 }
 
                 if display.resolution.is_none() {
                     display.resolution = Some("200x200".into());
                 }
                 let resolution = display.parse_resolution()?;
+                if resolution.0 > u16::MAX as u32 || resolution.1 > u16::MAX as u32 {
+                    return Err(format!(
+                        "{section} resolution '{}x{}' exceeds the JD79660 maximum of 65535x65535 pixels",
+                        resolution.0, resolution.1
+                    ));
+                }
                 let size_resolution = parse_display_resolution(&display.size).ok();
                 if display.size != "1.54" && size_resolution != Some(resolution) {
                     return Err(format!(
-                        "[display] size '{}' does not match resolution '{}x{}'; use '1.54' or '{}x{}'",
+                        "{section} size '{}' does not match resolution '{}x{}'; use '1.54' or '{}x{}'",
                         display.size, resolution.0, resolution.1, resolution.0, resolution.1
                     ));
                 }
                 display.renderer.get_or_insert_with(|| "Weact154Renderer".into());
             }
             (DisplayDriver::Jd79660, CommunicationProtocol::I2c(_)) => {
-                return Err("[display] driver = \"jd79660\" requires [display.protocol.spi]".into());
+                return Err(format!("{section} driver = \"jd79660\" requires {protocol_section}"));
             }
             (_, CommunicationProtocol::Spi(_)) => {
-                return Err("[display.protocol.spi] is supported only by driver = \"jd79660\"".into());
+                return Err(format!("{protocol_section} is supported only by driver = \"jd79660\""));
             }
             (_, CommunicationProtocol::I2c(_)) => {}
         }
