@@ -158,7 +158,7 @@ impl Keyboard<'_> {
                 {
                     let p = self.keymap.sticky_profile(s.profile);
                     if p.release_on.next_key() == StickyNextKeyRelease::BeforePress
-                        && !p.ignore.matches(Some(action), pos, hand)
+                        && !self.keymap.matches_sticky_ignore(s.profile, action, pos, hand)
                     {
                         released[i] = true;
                         if let Action::Key(KeyCode::Hid(k)) | Action::KeyWithModifier(k, _) = s.target
@@ -262,12 +262,12 @@ impl Keyboard<'_> {
             let p = self.keymap.sticky_profile(sticky.profile);
             match holder {
                 None if p.release_on.next_key() == StickyNextKeyRelease::BeforePress
-                    && !p.ignore.matches(Some(action), pos, hand) =>
+                    && !self.keymap.matches_sticky_ignore(sticky.profile, action, pos, hand) =>
                 {
                     sticky.phase = Phase::Releasing;
                 }
                 Some(holder) => {
-                    let ignored = p.ignore.matches(Some(action), pos, hand);
+                    let ignored = self.keymap.matches_sticky_ignore(sticky.profile, action, pos, hand);
                     if !waiting {
                         if !ignored && !matches!(holder, KeyboardEventSource::Sticky(_)) {
                             sticky.phase = Phase::HeldConsumed;
