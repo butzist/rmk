@@ -202,7 +202,7 @@ pub struct StickyProfileConfig {
     /// Key group excluded from consumption and hold detection; presses restart the wait timer.
     /// Defaults to [`KeyGroup::empty()`] in `.rodata`.
     ///
-    /// With the `host` feature, the keymap holds the runtime copy and this stays the compiled-in default.
+    /// With the `rynk` feature, the keymap holds the runtime copy and this stays the compiled-in default.
     pub ignore: &'static KeyGroup,
     /// Milliseconds to wait after source release; `0` disables expiry.
     pub wait_timeout_ms: u16,
@@ -221,7 +221,7 @@ impl Default for StickyProfileConfig {
     }
 }
 
-#[cfg(feature = "host")]
+#[cfg(feature = "rynk")]
 impl StickyProfileConfig {
     pub(crate) fn to_sticky_profile(self, ignore: KeyGroup) -> rmk_types::sticky::StickyProfile {
         rmk_types::sticky::StickyProfile {
@@ -245,7 +245,10 @@ impl StickyProfileConfig {
 pub struct StickyKeyConfig {
     pub default_profile: StickyProfileConfig,
     /// Named sticky profiles (`[behavior.sticky_key.profiles]`), indexed by
-    /// `KeyAction::Sticky(_, idx)`. A missing index resolves to [`Self::default_profile`].
+    /// `KeyAction::Sticky(_, idx)`. Indices without a slot resolve to [`Self::default_profile`].
+    /// When the `rynk` feature is enabled, unoccupied slots `0..MAX_STICKY_PROFILES` are
+    /// pre-populated with [`StickyProfileConfig::default()`] for runtime editing while indices
+    /// `>= MAX_STICKY_PROFILES` (including `STICKY_PROFILE_DEFAULT`) resolve to `default_profile`.
     pub profiles: Vec<StickyProfileConfig, MAX_STICKY_PROFILES>,
 }
 
