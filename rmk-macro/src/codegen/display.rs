@@ -242,7 +242,7 @@ fn expand_display_driver_init(config: &DisplayConfig) -> TokenStream {
                     ),
                     ::esp_hal::gpio::Input::new(
                         p.#busy,
-                        ::esp_hal::gpio::InputConfig::default().with_pull(::esp_hal::gpio::Pull::None),
+                        ::esp_hal::gpio::InputConfig::default().with_pull(::esp_hal::gpio::Pull::Up),
                     ),
                 )
                 .with_rotation(::rmk::display::drivers::jd79660::Jd79660Rotation::#rotation);
@@ -465,6 +465,8 @@ mod tests {
             "{init}"
         );
         assert!(init.contains("p.GPIO12"), "{init}");
+        assert!(init.contains("p.GPIO15"), "{init}");
+        assert!(init.contains("Pull::Up"), "{init}");
         assert!(init.contains("Jd79660Rotation::Rotate90"), "{init}");
         assert!(
             init.contains("::rmk::display::Eink4ColorRenderer::default()"),
