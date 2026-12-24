@@ -16,6 +16,7 @@ pub(crate) fn expand_fido2_init(config: &Fido2Config) -> TokenStream {
             #start..#end,
             ::rmk::esp32c6::security::C6KeyDerivation::from_peripheral(
                 p.HMAC,
+                p.SHA,
                 #hmac_key_id,
             ),
             #allow_silent_auth,
@@ -53,7 +54,7 @@ mod tests {
         assert!(tokens.contains("FidoService::new(&fido_flash"), "{tokens}");
         assert!(tokens.contains("4063232u32..4128768u32"), "{tokens}");
         assert!(
-            tokens.contains("C6KeyDerivation::from_peripheral(p.HMAC,3u8,"),
+            tokens.contains("C6KeyDerivation::from_peripheral(p.HMAC,p.SHA,3u8,"),
             "{tokens}"
         );
         assert!(tokens.ends_with(",true,);"), "{tokens}");
