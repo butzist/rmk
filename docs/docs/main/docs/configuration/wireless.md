@@ -11,7 +11,7 @@ To enable BLE, add `enabled = true` under the `[ble]` section.
 # Whether to enable BLE feature
 enabled = true
 # Set the BLE tx power; higher means better signal but more power consumption. For nRF52840 the maximum tx power is 8.
-# nRF52 only, ignored on other chips
+# ESP32 maps the value to the nearest level the controller supports.
 default_tx_power = 0
 # Host connection PHY: true = 2M (default), false = 1M.
 use_2m_phy = true

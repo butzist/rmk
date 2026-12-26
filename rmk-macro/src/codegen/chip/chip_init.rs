@@ -211,6 +211,16 @@ pub(crate) fn chip_init_default(hardware: &Hardware, peripheral_id: Option<usize
             }
         }
         ChipSeries::Esp32 => {
+            // The USB OTG driver cannot wake the chip from light sleep, so only
+            // install the automatic light-sleep idle hook without USB.
+            let rtos_start = if communication.usb_enabled() {
+                quote! { ::esp_rtos::start(timg0.timer0); }
+            } else {
+                quote! {
+                    let sleep = ::esp_rtos::sleep::configure(p.LPWR);
+                    ::esp_rtos::start_with_idle_hook(timg0.timer0, sleep.light_sleep_hook);
+                }
+            };
             let ble_init = if communication.ble_enabled() && !is_peripheral_not_ble {
                 let ble_addr = get_ble_addr(hardware, peripheral_id);
                 let battery = match peripheral_id {
@@ -223,10 +233,18 @@ pub(crate) fn chip_init_default(hardware: &Hardware, peripheral_id: Option<usize
                 } else {
                     quote! {}
                 };
+                let tx_power = communication
+                    .get_ble_config()
+                    .and_then(|config| config.default_tx_power)
+                    .map(esp_ble_tx_power)
+                    .unwrap_or_default();
                 quote! {
                     #trng_init
                     const BLE_CAPACITY: u8 = ::rmk::ble::calculate_esp_ble_capacity(#central_links, #peripheral_links);
-                    let ble_config = ::esp_radio::ble::Config::default().with_max_connections(BLE_CAPACITY.into());
+                    let ble_config = ::esp_radio::ble::Config::default()
+                        .with_max_connections(BLE_CAPACITY.into())
+                        .with_modem_sleep(true)
+                        #tx_power;
                     let connector = ::esp_radio::ble::controller::BleConnector::new(p.BT, ble_config).unwrap();
                     let ble_controller: ::bt_hci::controller::ExternalController<_, 64> = ::bt_hci::controller::ExternalController::new(connector);
                     let ble_addr = #ble_addr;
@@ -239,11 +257,31 @@ pub(crate) fn chip_init_default(hardware: &Hardware, peripheral_id: Option<usize
                 let p = ::esp_hal::init(::esp_hal::Config::default().with_cpu_clock(::esp_hal::clock::CpuClock::max()));
                 ::esp_alloc::heap_allocator!(size: 72 * 1024);
                 let timg0 = ::esp_hal::timer::timg::TimerGroup::new(p.TIMG0);
-                ::esp_rtos::start(timg0.timer0);
+                #rtos_start
                 #ble_init
             }
         }
     }
+}
+
+/// Select the ESP BLE TX power variant closest to the configured dBm value.
+fn esp_ble_tx_power(power: i8) -> TokenStream2 {
+    let variant = match power {
+        ..=-14 => quote! { N15 },
+        -13..=-11 => quote! { N12 },
+        -10..=-8 => quote! { N9 },
+        -7..=-5 => quote! { N6 },
+        -4..=-2 => quote! { N3 },
+        -1..=1 => quote! { N0 },
+        2..=4 => quote! { P3 },
+        5..=7 => quote! { P6 },
+        8..=10 => quote! { P9 },
+        11..=13 => quote! { P12 },
+        14..=16 => quote! { P15 },
+        17..=19 => quote! { P18 },
+        _ => quote! { P20 },
+    };
+    quote! { .with_default_tx_power(::esp_radio::ble::TxPower::#variant) }
 }
 
 fn override_chip_config(chip: &ChipModel, item_fn: &ItemFn) -> TokenStream2 {
@@ -334,7 +372,8 @@ mod tests {
                 super::CommunicationConfig::Usb(hardware.communication.get_usb_info().unwrap());
             let generated = chip_init_default(&hardware, None).to_string();
             assert!(generated.contains("esp_hal :: init"));
-            assert!(generated.contains("esp_rtos :: start"));
+            assert!(generated.contains("esp_rtos :: start (timg0 . timer0)"));
+            assert!(!generated.contains("sleep :: configure"));
             for ble_only in [
                 "esp_radio",
                 "bt_hci",
@@ -363,6 +402,9 @@ mod tests {
         for side in [None, Some(0)] {
             let generated = chip_init_default(&hardware, side).to_string();
             assert!(generated.contains("BleConnector :: new"));
+            assert!(generated.contains("with_modem_sleep (true)"));
+            assert!(generated.contains("esp_rtos :: sleep :: configure"));
+            assert!(generated.contains("esp_rtos :: start_with_idle_hook"));
             assert!(generated.contains("ExternalController"));
             let battery = match side {
                 Some(id) => &hardware.peripheral_batteries[id],
@@ -377,9 +419,21 @@ mod tests {
         let peripheral = chip_init_default(&hardware, Some(0)).to_string();
         assert!(!peripheral.contains("esp_radio"));
         assert!(!peripheral.contains("TrngSource"));
-        assert!(peripheral.contains("esp_rtos :: start"));
+        assert!(peripheral.contains("esp_rtos :: start_with_idle_hook"));
         let central = chip_init_default(&hardware, None).to_string();
         assert!(central.contains("BleConnector :: new"));
+        assert!(central.contains("with_modem_sleep (true)"));
+    }
+
+    #[test]
+    fn esp_ble_tx_power_selects_nearest_supported_level() {
+        let expected = |variant: &str| {
+            let variant = quote::format_ident!("{variant}");
+            quote! { .with_default_tx_power(::esp_radio::ble::TxPower::#variant) }.to_string()
+        };
+        assert_eq!(super::esp_ble_tx_power(0).to_string(), expected("N0"));
+        assert_eq!(super::esp_ble_tx_power(-20).to_string(), expected("N15"));
+        assert_eq!(super::esp_ble_tx_power(30).to_string(), expected("P20"));
     }
 
     /// The chip init generated for an nRF52833 keyboard whose `[chip.nrf52833]` holds `chip_section`.
