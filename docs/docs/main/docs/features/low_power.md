@@ -13,7 +13,9 @@ rmk = { version = "0.9", features = [
 ] }
 ```
 
-If you're using nRF chips or RP2040, you're all set! Your keyboard is now running in low-power mode. The `async_matrix` feature enables interrupt-based input detection, and puts your microcontroller into sleep mode when no keys are being pressed.
+If you're using nRF chips, RP2040, or ESP32, you're all set! Your keyboard is now running in low-power mode. The `async_matrix` feature enables interrupt-based input detection, and puts your microcontroller into sleep mode when no keys are being pressed.
+
+On BLE-only ESP32, the generated firmware also enables automatic light sleep in the `esp-rtos` scheduler and BLE controller modem sleep, so the chip can sleep between connection events. If you are using the Rust API instead of `keyboard.toml`, call `esp_rtos::sleep::configure` and pass its idle hook to `esp_rtos::start_with_idle_hook`, and enable `with_modem_sleep(true)` on your `esp_radio::ble::Config`.
 
 For STM32, there are some limitations about EXTI (see [here](https://docs.embassy.dev/embassy-stm32/git/stm32g474pc/exti/struct.ExtiInput.html)):
 
