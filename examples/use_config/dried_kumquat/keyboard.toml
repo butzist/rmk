@@ -97,6 +97,12 @@ num_sectors = 16
 
 [ble]
 enabled = true
+# The halves and the host sit close together; 9 dBm (the chip default) is not needed.
+default_tx_power = 0
+
+[rmk]
+# Enter the keyboard's idle sleep state after 5 minutes without input.
+split_central_sleep_timeout_seconds = 300
 
 [layout]
 rows = 4
