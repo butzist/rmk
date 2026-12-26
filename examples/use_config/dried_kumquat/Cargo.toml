@@ -19,6 +19,7 @@ path = "src/peripheral.rs"
 
 [dependencies]
 rmk = { path = "../../../rmk", default-features = false, features = [
+    "async_matrix",
     "display",
     "eink_jd79660",
     "esp32c6_ble",
