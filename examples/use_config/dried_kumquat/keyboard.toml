@@ -39,7 +39,7 @@ battery_user_description = "Left"
 driver = "jd79660"
 size = "1.54"
 resolution = "200x200"
-rotation = 0
+rotation = 180
 min_render_interval = 30000
 
 [split.central.display.protocol.spi]
