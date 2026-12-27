@@ -10,5 +10,5 @@ rustflags = [
 ]
 
 [env]
-ESP_LOG = "trace"
+ESP_LOG = "info"
 KEYBOARD_TOML_PATH =  { value = "keyboard.toml", relative = true }
