@@ -82,8 +82,8 @@ use crate::event::ConnectionStatusChangeEvent;
 #[cfg(feature = "split")]
 use crate::event::PeripheralBatteryEvent;
 use crate::event::{
-    BatteryStatusEvent, KeyboardEvent, LayerChangeEvent, LedIndicatorEvent, ModifierEvent, SleepStateEvent,
-    WpmUpdateEvent,
+    BatteryStatusEvent, EventSubscriber, KeyboardEvent, LayerChangeEvent, LedIndicatorEvent, ModifierEvent,
+    SleepStateEvent, WpmUpdateEvent,
 };
 #[cfg(feature = "split")]
 use crate::event::{CentralConnectedEvent, PeripheralConnectedEvent};
@@ -280,7 +280,7 @@ where
     D: DisplayDriver,
     R: DisplayRenderer<D::Color>,
 {
-    display: D,
+    display: Option<D>,
     renderer: R,
     ctx: RenderContext,
     initialized: bool,
@@ -327,7 +327,7 @@ where
             Duration::from_millis(33).max(renderer.min_refresh_interval().unwrap_or(Duration::MIN));
         let render_interval = renderer.refresh_poll_interval();
         Self {
-            display,
+            display: Some(display),
             renderer,
             ctx: RenderContext::default(),
             initialized: false,
@@ -365,14 +365,20 @@ where
 
     /// Periodic poll — drives animations even when no events arrive.
     async fn poll(&mut self) {
+        if self.schedule_periodic_poll() {
+            self.render().await;
+        }
+    }
+
+    fn schedule_periodic_poll(&mut self) -> bool {
         if let Some(key) = self.renderer.periodic_key(&self.ctx)
             && self.has_rendered
             && self.last_periodic_key == Some(key)
         {
-            return;
+            return false;
         }
         self.pending_render = true;
-        self.render().await;
+        true
     }
 
     fn next_render_wait(&self) -> Option<Duration> {
@@ -395,9 +401,11 @@ where
     /// Schedule a render after the renderer's debounce interval.
     ///
     /// Renderers without an `event_key` keep the immediate render behavior.
-    async fn on_context_event(&mut self) {
+    fn on_context_event(&mut self) {
         let Some(key) = self.renderer.event_key(&self.ctx) else {
-            self.render().await;
+            self.pending_render = true;
+            self.pending_event_key = None;
+            self.debounce_deadline = None;
             return;
         };
 
@@ -419,19 +427,23 @@ where
         self.debounce_deadline = Some(Instant::now() + self.renderer.debounce_interval());
     }
 
-    /// Redraw the display if enough time has passed since the last render.
-    async fn render(&mut self) {
+    /// Draw the current state and return the display to flush.
+    ///
+    /// The displayed keys are committed before flushing starts so events that
+    /// arrive during a slow flush are scheduled relative to what the panel will
+    /// actually show.
+    async fn start_render(&mut self) -> Option<D> {
         let now = Instant::now();
         if self.has_rendered && now.duration_since(self.last_render) < self.min_render_interval {
             // Keep the newest state dirty so the run loop can flush it later.
             self.pending_render = true;
-            return;
+            return None;
         }
         if let Some(deadline) = self.debounce_deadline
             && now < deadline
         {
             self.pending_render = true;
-            return;
+            return None;
         }
 
         if self.has_rendered {
@@ -447,18 +459,18 @@ where
                 self.pending_render = false;
                 self.pending_event_key = None;
                 self.debounce_deadline = None;
-                return;
+                return None;
             }
         }
 
+        let display = self.display.as_mut().expect("display is flushing");
         if !self.initialized {
-            self.display.init().await;
+            display.init().await;
             self.initialized = true;
         }
 
-        self.renderer.render(&self.ctx, &mut self.display).await;
+        self.renderer.render(&self.ctx, display).await;
         self.ctx.key_press_latch = false;
-        self.display.flush().await;
 
         self.has_rendered = true;
         self.last_event_key = self.renderer.event_key(&self.ctx);
@@ -466,12 +478,83 @@ where
         self.pending_render = false;
         self.pending_event_key = None;
         self.debounce_deadline = None;
+        self.display.take()
+    }
+
+    fn finish_render(&mut self, display: D) {
+        self.display = Some(display);
         self.last_render = Instant::now();
+    }
+
+    /// Redraw the display if enough time has passed since the last render.
+    async fn render(&mut self) {
+        if let Some(mut display) = self.start_render().await {
+            display.flush().await;
+            self.finish_render(display);
+        }
+    }
+
+    /// Drive an I/O future while still consuming events.
+    ///
+    /// A slow flush (such as an e-paper refresh) must not leave this task's
+    /// event subscribers unread: a full event channel backpressures every
+    /// producer, including input devices and the split peripheral manager.
+    async fn drive_io<F, S>(&mut self, io: F, sub: &mut S, ticker: &mut Option<Ticker>)
+    where
+        F: core::future::Future<Output = ()>,
+        S: EventSubscriber<Event = <Self as Processor>::Event>,
+    {
+        let mut io = core::pin::pin!(io);
+        loop {
+            let finished = if let Some(ticker) = ticker.as_mut() {
+                match select3(io.as_mut(), ticker.next(), sub.next_event()).await {
+                    Either3::First(()) => true,
+                    Either3::Second(_) => {
+                        self.schedule_periodic_poll();
+                        false
+                    }
+                    Either3::Third(event) => {
+                        self.process(event).await;
+                        false
+                    }
+                }
+            } else {
+                match select(io.as_mut(), sub.next_event()).await {
+                    Either::First(()) => true,
+                    Either::Second(event) => {
+                        self.process(event).await;
+                        false
+                    }
+                }
+            };
+            if finished {
+                break;
+            }
+        }
+    }
+
+    async fn render_with_events<S>(&mut self, sub: &mut S, ticker: &mut Option<Ticker>)
+    where
+        S: EventSubscriber<Event = <Self as Processor>::Event>,
+    {
+        if let Some(mut display) = self.start_render().await {
+            self.drive_io(display.flush(), sub, ticker).await;
+            self.finish_render(display);
+        }
+    }
+
+    async fn poll_with_events<S>(&mut self, sub: &mut S, ticker: &mut Option<Ticker>)
+    where
+        S: EventSubscriber<Event = <Self as Processor>::Event>,
+    {
+        if self.schedule_periodic_poll() {
+            self.render_with_events(sub, ticker).await;
+        }
     }
 
     async fn on_layer_change_event(&mut self, event: LayerChangeEvent) {
         self.ctx.layer = event.0;
-        self.on_context_event().await;
+        self.on_context_event();
     }
 
     async fn on_wpm_update_event(&mut self, event: WpmUpdateEvent) {
@@ -481,12 +564,12 @@ where
     async fn on_led_indicator_event(&mut self, event: LedIndicatorEvent) {
         self.ctx.caps_lock = event.0.caps_lock();
         self.ctx.num_lock = event.0.num_lock();
-        self.on_context_event().await;
+        self.on_context_event();
     }
 
     async fn on_battery_status_event(&mut self, event: BatteryStatusEvent) {
         self.ctx.battery = event;
-        self.on_context_event().await;
+        self.on_context_event();
     }
 
     async fn on_keyboard_event(&mut self, event: KeyboardEvent) {
@@ -494,23 +577,23 @@ where
         if event.pressed {
             self.ctx.key_press_latch = true;
         }
-        self.on_context_event().await;
+        self.on_context_event();
     }
 
     async fn on_modifier_event(&mut self, event: ModifierEvent) {
         self.ctx.modifiers = event.modifier;
-        self.on_context_event().await;
+        self.on_context_event();
     }
 
     async fn on_sleep_state_event(&mut self, event: SleepStateEvent) {
         self.ctx.sleeping = event.0;
-        self.on_context_event().await;
+        self.on_context_event();
     }
 
     #[cfg(feature = "_ble")]
     async fn on_connection_status_change_event(&mut self, event: ConnectionStatusChangeEvent) {
         self.ctx.connection = event.0;
-        self.on_context_event().await;
+        self.on_context_event();
     }
 
     #[cfg(feature = "split")]
@@ -518,13 +601,13 @@ where
         if let Some(slot) = self.ctx.peripherals_connected.get_mut(event.id) {
             *slot = event.connected;
         }
-        self.on_context_event().await;
+        self.on_context_event();
     }
 
     #[cfg(feature = "split")]
     async fn on_central_connected_event(&mut self, event: CentralConnectedEvent) {
         self.ctx.central_connected = event.connected;
-        self.on_context_event().await;
+        self.on_context_event();
     }
 
     #[cfg(feature = "split")]
@@ -532,13 +615,13 @@ where
         if let Some(slot) = self.ctx.peripheral_batteries.get_mut(event.id) {
             *slot = event.state;
         }
-        self.on_context_event().await;
+        self.on_context_event();
     }
 
     #[cfg(feature = "dongle")]
     async fn on_dongle_state_event(&mut self, event: DongleStateEvent) {
         self.ctx.dongle_state = event.0;
-        self.on_context_event().await;
+        self.on_context_event();
     }
 
     #[cfg(feature = "fido2")]
@@ -549,7 +632,7 @@ where
             return;
         }
         self.ctx.fido_status = event.0;
-        self.on_context_event().await;
+        self.on_context_event();
     }
 }
 
@@ -559,7 +642,6 @@ where
     R: DisplayRenderer<D::Color>,
 {
     async fn run(&mut self) -> ! {
-        use crate::event::EventSubscriber;
         let mut sub = <Self as Processor>::subscriber();
 
         // Prime from current state after subscribing, so the first render
@@ -570,38 +652,43 @@ where
         }
 
         self.pending_render = true;
-        self.render().await;
         let mut ticker = self.render_interval.map(Ticker::every);
+        self.render_with_events(&mut sub, &mut ticker).await;
 
         loop {
             if !self.ctx.sleeping {
-                match (ticker.as_mut(), self.next_render_wait()) {
-                    // Polling enabled and a redraw is pending: wait for whichever
-                    // happens first — the next animation tick, the deferred redraw,
-                    // or a new event.
-                    (Some(ticker), Some(wait)) => {
-                        match select3(ticker.next(), Timer::after(wait), sub.next_event()).await {
-                            Either3::First(_) => self.poll().await,
-                            Either3::Second(_) => self.render().await,
-                            Either3::Third(event) => self.process(event).await,
+                if ticker.is_some() {
+                    match self.next_render_wait() {
+                        // Polling enabled and a redraw is pending: wait for whichever
+                        // happens first — the next animation tick, the deferred redraw,
+                        // or a new event.
+                        Some(wait) => {
+                            match select3(ticker.as_mut().unwrap().next(), Timer::after(wait), sub.next_event()).await {
+                                Either3::First(_) => self.poll_with_events(&mut sub, &mut ticker).await,
+                                Either3::Second(_) => self.render_with_events(&mut sub, &mut ticker).await,
+                                Either3::Third(event) => self.process(event).await,
+                            }
                         }
+                        // Polling enabled and nothing pending: only animation ticks or
+                        // new events can wake the loop.
+                        None => match select(ticker.as_mut().unwrap().next(), sub.next_event()).await {
+                            Either::First(_) => self.poll_with_events(&mut sub, &mut ticker).await,
+                            Either::Second(event) => self.process(event).await,
+                        },
                     }
-                    // Polling enabled and nothing pending: only animation ticks or
-                    // new events can wake the loop.
-                    (Some(ticker), None) => match select(ticker.next(), sub.next_event()).await {
-                        Either::First(_) => self.poll().await,
-                        Either::Second(event) => self.process(event).await,
-                    },
-                    // Event-driven mode with a deferred redraw: wait until the
-                    // rate-limit window closes, unless a new event arrives first.
-                    (None, Some(wait)) => match select(Timer::after(wait), sub.next_event()).await {
-                        Either::First(_) => self.render().await,
-                        Either::Second(event) => self.process(event).await,
-                    },
-                    // Event-driven mode with nothing pending: just block on events.
-                    (None, None) => {
-                        let event = sub.next_event().await;
-                        self.process(event).await;
+                } else {
+                    match self.next_render_wait() {
+                        // Event-driven mode with a deferred redraw: wait until the
+                        // rate-limit window closes, unless a new event arrives first.
+                        Some(wait) => match select(Timer::after(wait), sub.next_event()).await {
+                            Either::First(_) => self.render_with_events(&mut sub, &mut ticker).await,
+                            Either::Second(event) => self.process(event).await,
+                        },
+                        // Event-driven mode with nothing pending: just block on events.
+                        None => {
+                            let event = sub.next_event().await;
+                            self.process(event).await;
+                        }
                     }
                 }
             } else {
@@ -611,7 +698,7 @@ where
                 let was_sleeping = self.ctx.sleeping;
                 if let Some(wait) = self.next_render_wait() {
                     match select(Timer::after(wait), sub.next_event()).await {
-                        Either::First(_) => self.render().await,
+                        Either::First(_) => self.render_with_events(&mut sub, &mut ticker).await,
                         Either::Second(event) => self.process(event).await,
                     }
                 } else {
@@ -963,6 +1050,80 @@ mod tests {
 
             processor.on_fido_status_event(FidoStatusEvent(FidoStatus::Idle)).await;
             assert_eq!(processor.ctx.fido_status, FidoStatus::Idle);
+        });
+    }
+
+    struct GatedDisplay {
+        started: Rc<Cell<bool>>,
+        release: Rc<Cell<bool>>,
+        finished: Rc<Cell<bool>>,
+    }
+
+    impl DrawTarget for GatedDisplay {
+        type Color = BinaryColor;
+        type Error = Infallible;
+
+        fn draw_iter<I>(&mut self, _pixels: I) -> Result<(), Self::Error>
+        where
+            I: IntoIterator<Item = Pixel<Self::Color>>,
+        {
+            Ok(())
+        }
+    }
+
+    impl OriginDimensions for GatedDisplay {
+        fn size(&self) -> Size {
+            Size::new(1, 1)
+        }
+    }
+
+    impl DisplayDriver for GatedDisplay {
+        async fn init(&mut self) {}
+
+        async fn flush(&mut self) {
+            self.started.set(true);
+            while !self.release.get() {
+                embassy_futures::yield_now().await;
+            }
+            self.finished.set(true);
+        }
+    }
+
+    #[test]
+    fn slow_flush_keeps_consuming_events() {
+        let started = Rc::new(Cell::new(false));
+        let release = Rc::new(Cell::new(false));
+        let finished = Rc::new(Cell::new(false));
+        let renderer = PolicyRenderer::new(Rc::new(RefCell::new(Vec::new())));
+        let mut processor = DisplayProcessor::with_renderer(
+            GatedDisplay {
+                started: Rc::clone(&started),
+                release: Rc::clone(&release),
+                finished: Rc::clone(&finished),
+            },
+            renderer,
+        );
+        let events = crate::KEYBOARD_EVENT_CHANNEL_SIZE + 2;
+
+        test_block_on(async {
+            let driver = async {
+                while !started.get() {
+                    embassy_futures::yield_now().await;
+                }
+                for index in 0..events {
+                    crate::event::publish_event_async(KeyboardEvent::key(0, (index % 12) as u8, index % 2 == 0)).await;
+                }
+                assert!(!finished.get(), "flush finished before events were published");
+                release.set(true);
+                while !finished.get() {
+                    embassy_futures::yield_now().await;
+                }
+            };
+
+            match select(processor.run(), driver).await {
+                Either::First(never) => never,
+                Either::Second(()) => {}
+            }
         });
     }
 
